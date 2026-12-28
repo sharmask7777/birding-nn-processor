@@ -1,0 +1,32 @@
+{"synthetic": false,
+ "schemaVersion": "2025-09-10",
+ "outputs":
+ {"o": ["737582c1cd884f1d.olean"],
+  "m": false,
+  "i": "8a696f4e9c5dc768.ilean",
+  "c": "1c0cd4c9e782a6bd.c"},
+ "log":
+ [{"message":
+   ".> LEAN_PATH=/Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/lib/lean /Users/shaleensharma/.elan/toolchains/leanprover--lean4---v4.37.1/bin/lean /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/Birdproc.lean -o /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/lib/lean/Birdproc.olean -i /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/lib/lean/Birdproc.ilean -c /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/ir/Birdproc.c --setup /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/ir/Birdproc.setup.json --json",
+   "level": "trace"}],
+ "inputs":
+ [["deps",
+   [["birdproc/Birdproc:extraDep", "3bbcb9642bf89ff6"],
+    ["imports",
+     [["Birdproc.Tiling transitive imports (legacy)", "00000000000006bb"],
+      ["Birdproc.Tiling:importAllArts", "8937fcd20d12e447"]]]]],
+  ["libs",
+   [["import dynlibs", "00000000000006bb"],
+    ["package external libraries", "00000000000006bb"],
+    ["module dynlibs", "00000000000006bb"],
+    ["module plugins", "00000000000006bb"]]],
+  ["Lean 4.37.1, commit 6be762c4573d467cf3159beda61a8e74cc269a36",
+   "485c9e081f019b16"],
+  ["/Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/Birdproc.lean",
+   "fe0d22a15c0c2fc5"],
+  ["options", [["-DwarningAsError=true", "a61e1d61617d04e8"]]],
+  ["isModule: false", "feefd2a0d3a1847e"],
+  ["Module.name: Birdproc", "2cfd33a5adb39067"],
+  ["Package.id?: (some birdproc)", "7778bd60dfc8f1c9"],
+  ["Module.leanArgs: #[]", "00000000000006bb"]],
+ "depHash": "825d3c59dd43fc9e"}

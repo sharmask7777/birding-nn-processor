@@ -6,6 +6,8 @@ pub mod cancel;
 pub mod error;
 pub mod geometry;
 pub mod image;
+#[cfg(kani)]
+mod kani_proofs;
 
 pub use cancel::CancelToken;
 pub use error::CoreError;

@@ -1,0 +1,8 @@
+name = "birdproc"
+defaultTargets = ["Birdproc"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Birdproc"

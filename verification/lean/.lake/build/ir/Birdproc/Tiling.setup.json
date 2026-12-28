@@ -1,0 +1,7 @@
+{"plugins": [],
+ "package": "birdproc",
+ "options": {"warningAsError": true},
+ "name": "Birdproc.Tiling",
+ "isModule": false,
+ "importArts": {},
+ "dynlibs": []}
