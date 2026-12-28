@@ -1,6 +1,6 @@
 // Lean compiler output
 // Module: Birdproc
-// Imports: public import Init public meta import Init public import Birdproc.Tiling
+// Imports: public import Init public meta import Init public import Birdproc.Tiling public import Birdproc.Blend
 #include <lean/lean.h>
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -16,6 +16,7 @@ extern "C" {
 lean_object* initialize_Init(uint8_t builtin);
 lean_object* initialize_Init(uint8_t builtin);
 lean_object* initialize_birdproc_Birdproc_Tiling(uint8_t builtin);
+lean_object* initialize_birdproc_Birdproc_Blend(uint8_t builtin);
 void lean_initialize_runtime_module();
 static bool _G_initialized = false;
 LEAN_EXPORT lean_object* initialize_birdproc_Birdproc(uint8_t builtin) {
@@ -30,6 +31,9 @@ res = initialize_Init(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 res = initialize_birdproc_Birdproc_Tiling(builtin);
+if (lean_io_result_is_error(res)) return res;
+lean_dec_ref(res);
+res = initialize_birdproc_Birdproc_Blend(builtin);
 if (lean_io_result_is_error(res)) return res;
 lean_dec_ref(res);
 return lean_io_result_mk_ok(lean_box(0));

@@ -1,4 +1,5 @@
 /target
 .superpowers/
+verification/lean/.lake/
 *.tmp*
 .DS_Store
