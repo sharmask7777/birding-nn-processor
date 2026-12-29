@@ -1,0 +1,22 @@
+[package]
+name = "bird-workflow"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bird-core = { path = "../bird-core" }
+bird-io = { path = "../bird-io" }
+bird-models = { path = "../bird-models" }
+bird-pipeline = { path = "../bird-pipeline" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
