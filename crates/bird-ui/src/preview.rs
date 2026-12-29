@@ -109,6 +109,11 @@ impl PreviewCache {
         self.entries.get(path).map(|e| &e.state)
     }
 
+    /// Returns the cached state without mutating LRU order.
+    pub fn peek(&self, path: &Path) -> Option<&PreviewState> {
+        self.entries.get(path).map(|e| &e.state)
+    }
+
     /// Inserts or replaces an entry, evicting the least-recently-used item when full.
     pub fn insert(&mut self, path: PathBuf, mtime: SystemTime, state: PreviewState) {
         self.touch(&path);

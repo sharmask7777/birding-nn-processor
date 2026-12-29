@@ -3,16 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gpui::{Context, IntoElement, ParentElement, Styled, div};
+use gpui::{Context, IntoElement, ParentElement, Styled, div, px};
 
 use crate::app::BirdApp;
 use crate::form::FormStatus;
 use crate::form::prepare_form::PrepareForm;
 use crate::theme::Theme;
 use crate::views::controls::{
-    action_button, checkbox_row, field_row, section_header, warning_banner,
+    action_button, card_title, checkbox_row, field_row, preview_card, section_header,
+    status_banner, stepper_row, warning_banner,
 };
-use crate::views::finish::field_error_for;
+use crate::views::finish::{field_error_for, run_disabled_reason};
 
 /// Reminder shown in Prepare mode for downstream darktable editing.
 pub const DARKTABLE_DENOISE_REMINDER: &str =
@@ -92,6 +93,7 @@ pub fn render_prepare_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Int
     let form = app.prepare_form();
     let status = app.prepare_status();
     let can_run = matches!(status, FormStatus::Valid) && !app.submit_in_flight();
+    let disabled_reason = run_disabled_reason(status, app.submit_in_flight());
 
     let inputs_summary = if form.inputs.is_empty() {
         "No input CR3 selected".to_string()
@@ -104,8 +106,9 @@ pub fn render_prepare_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Int
     let mut content = div()
         .flex()
         .flex_col()
-        .gap(Theme::GAP_SM)
-        .size_full()
+        .gap(Theme::GAP_MD)
+        .w_full()
+        .min_w_0()
         .p(Theme::PANEL_PADDING)
         // Header
         .child(
@@ -117,23 +120,62 @@ pub fn render_prepare_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Int
                 .child(section_header("Prepare"))
                 .child(
                     div()
+                        .text_xs()
                         .text_color(Theme::TEXT_MUTED)
-                        .child("CR3 -> linear DNG"),
+                        .child("Canon EOS R7 full-RAW CR3 → linear DNG"),
                 ),
         )
         // Darktable denoise reminder
         .child(warning_banner(&[DARKTABLE_DENOISE_REMINDER.to_string()]))
-        // Inputs & read-only derived output
+        // Files card with real picker buttons
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(gpui::px(6.0))
-                .p(gpui::px(12.0))
+                .gap(px(8.0))
+                .p(px(12.0))
                 .rounded(Theme::RADIUS_MD)
                 .border(Theme::BORDER_WIDTH)
                 .border_color(Theme::BORDER_SUBTLE)
                 .bg(Theme::BG_CARD)
+                .child(card_title("Files"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(Theme::GAP_SM)
+                        .child(action_button(
+                            "btn-prepare-pick-inputs",
+                            "Choose CR3...",
+                            true,
+                            true,
+                            cx.listener(|_app, _e, _w, cx| {
+                                BirdApp::choose_prepare_inputs(cx);
+                            }),
+                        ))
+                        .child(action_button(
+                            "btn-prepare-pick-outdir",
+                            "Choose Output Folder...",
+                            true,
+                            false,
+                            cx.listener(|_app, _e, _w, cx| {
+                                BirdApp::choose_prepare_output_dir(cx);
+                            }),
+                        ))
+                        .children((!form.inputs.is_empty()).then(|| {
+                            action_button(
+                                "btn-prepare-clear-inputs",
+                                "Clear",
+                                true,
+                                false,
+                                cx.listener(|app, _e, _w, cx| {
+                                    app.clear_prepare_inputs();
+                                    cx.notify();
+                                }),
+                            )
+                        })),
+                )
                 .child(field_row(
                     "Input",
                     inputs_summary,
@@ -143,7 +185,21 @@ pub fn render_prepare_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Int
                     "Output (read-only)",
                     derived_prepare_output_display(form),
                     field_error_for(status, "output_dir"),
-                ))
+                )),
+        )
+        // Settings card
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .p(px(12.0))
+                .rounded(Theme::RADIUS_MD)
+                .border(Theme::BORDER_WIDTH)
+                .border_color(Theme::BORDER_SUBTLE)
+                .bg(Theme::BG_CARD)
+                .child(card_title("Settings"))
+                .child(field_row("Model", "okeinla (bayer_v1)".to_string(), None))
                 .child(field_row(
                     "Format (read-only)",
                     "linear-dng".to_string(),
@@ -154,10 +210,19 @@ pub fn render_prepare_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Int
                     "true".to_string(),
                     None,
                 ))
-                .child(field_row(
-                    "Overlap (px)",
+                .child(stepper_row(
+                    "prepare-overlap",
+                    "Overlap (sensor px)",
                     form.overlap_text.clone(),
                     field_error_for(status, "overlap"),
+                    cx.listener(|app, _e, _w, cx| {
+                        app.step_prepare_overlap(-16);
+                        cx.notify();
+                    }),
+                    cx.listener(|app, _e, _w, cx| {
+                        app.step_prepare_overlap(16);
+                        cx.notify();
+                    }),
                 )),
         )
         // Overwrite opt-in
@@ -177,14 +242,14 @@ pub fn render_prepare_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Int
             div()
                 .flex()
                 .flex_col()
-                .gap(gpui::px(6.0))
-                .p(gpui::px(12.0))
+                .gap(px(6.0))
+                .p(px(12.0))
                 .rounded(Theme::RADIUS_MD)
                 .border(Theme::BORDER_WIDTH)
-                .border_color(Theme::BORDER_SUBTLE)
+                .border_color(Theme::WARNING_BORDER)
                 .bg(Theme::BG_CARD)
-                .child(div().text_color(Theme::TEXT_PRIMARY).child("Model Setup"))
-                .child(div().text_color(Theme::TEXT_MUTED).child(format!(
+                .child(card_title("Model Setup"))
+                .child(div().text_sm().text_color(Theme::TEXT_MUTED).child(format!(
                     "{} required model(s) missing or mismatched.",
                     app.missing_models_count()
                 )))
@@ -193,16 +258,28 @@ pub fn render_prepare_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Int
                     IMPORT_MODELS_CLI_COMMAND.to_string(),
                     None,
                 ))
-                .child(action_button(
+                .child(div().flex().flex_row().child(action_button(
                     "btn-import-models",
-                    "Import models...",
+                    if app.installing_models() {
+                        "Importing..."
+                    } else {
+                        "Import models..."
+                    },
+                    !app.installing_models(),
                     true,
-                    true,
-                    cx.listener(|_app, _e, _w, cx| {
+                    cx.listener(|app, _e, _w, cx| {
+                        app.import_models_async(cx);
                         cx.notify();
                     }),
-                )),
+                ))),
         );
+    }
+
+    // Status / error banners
+    if let Some(err) = app.last_error() {
+        content = content.child(status_banner(err, true));
+    } else if let Some(notice) = app.last_notice() {
+        content = content.child(status_banner(notice, false));
     }
 
     // Action bar
@@ -210,14 +287,20 @@ pub fn render_prepare_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Int
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .gap(Theme::GAP_SM)
             .items_center()
             .child(action_button(
                 "btn-prepare-run",
-                "Run",
+                if app.submit_in_flight() {
+                    "Running..."
+                } else {
+                    "Run Prepare"
+                },
                 can_run,
                 true,
-                cx.listener(|_app, _e, _w, cx| {
+                cx.listener(|app, _e, _w, cx| {
+                    app.submit_prepare();
                     cx.notify();
                 }),
             ))
@@ -226,11 +309,24 @@ pub fn render_prepare_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Int
                 "Cancel",
                 app.submit_in_flight(),
                 false,
-                cx.listener(|_app, _e, _w, cx| {
+                cx.listener(|app, _e, _w, cx| {
+                    app.cancel_active_jobs();
                     cx.notify();
                 }),
-            )),
+            ))
+            .children(
+                disabled_reason
+                    .map(|reason| div().text_xs().text_color(Theme::TEXT_MUTED).child(reason)),
+            ),
     );
+
+    // Preview card (embedded CR3 JPEG or linear DNG thumbnail)
+    let preview_state = app.preview_state_for(app.prepare_preview_path());
+    content = content.child(preview_card(
+        "RAW / Linear DNG preview",
+        preview_state,
+        "Choose a .CR3 file to preview",
+    ));
 
     content
 }

@@ -1,16 +1,24 @@
 //! Root application state and GPUI `Render` implementation.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use bird_core::{Mode, OutputFormat, TiffCompression, UpscaleModel};
+use bird_core::{Mode, OutputFormat, TiffCompression, UpscaleModel, parse_centipx};
+use bird_models::{ExecutionProvider, ModelState};
+use bird_workflow::{JobRequest, PrepareOverrides, PrepareRequest, install_models, models_status};
 use gpui::{Context, IntoElement, Render, Window};
 
 use crate::form::FormStatus;
 use crate::form::finish_form::FinishForm;
 use crate::form::prepare_form::PrepareForm;
+use crate::inputs::{pick_finish_files, pick_mask_file, pick_output_folder, pick_prepare_files};
 use crate::jobs::{JobEvent, JobService};
+use crate::preview::{
+    DEFAULT_PREVIEW_CACHE_CAP, DEFAULT_PREVIEW_MAX_EDGE, PreviewCache, PreviewState,
+    load_preview_state,
+};
 use crate::queue::{JobId, QueueModel};
-use crate::views::finish::apply_mode_selection;
+use crate::views::finish::{apply_mode_selection, build_finish_requests};
 use crate::views::provenance::{ProvenanceSummary, load_provenance};
 use crate::views::shell::render_shell;
 
@@ -34,8 +42,20 @@ impl ActiveMode {
     }
 }
 
+/// Preview display mode in the Finish workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewLayout {
+    /// Show input and output side by side.
+    #[default]
+    SideBySide,
+    /// Show only the input preview.
+    Before,
+    /// Show only the output preview.
+    After,
+}
+
 /// Root GPUI view for Birdproc.
-#[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct BirdApp {
     mode: ActiveMode,
     finish_form: FinishForm,
@@ -44,17 +64,33 @@ pub struct BirdApp {
     prepare_status: FormStatus,
     queue: QueueModel,
     job_service: Option<JobService>,
+    installed_models_count: usize,
+    total_models_count: usize,
     missing_models_count: usize,
+    installing_models: bool,
     provenance_summary: Option<ProvenanceSummary>,
     advanced_open: bool,
     submit_in_flight: bool,
     has_finish_result: bool,
+    preview_cache: PreviewCache,
+    input_preview_path: Option<PathBuf>,
+    output_preview_path: Option<PathBuf>,
+    prepare_preview_path: Option<PathBuf>,
+    preview_layout: PreviewLayout,
+    last_error: Option<String>,
+    last_notice: Option<String>,
 }
 
 impl Default for BirdApp {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn file_mtime(path: &Path) -> SystemTime {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 impl BirdApp {
@@ -72,17 +108,26 @@ impl BirdApp {
             prepare_status,
             queue: QueueModel::new(),
             job_service: None,
+            installed_models_count: 0,
+            total_models_count: 5,
             missing_models_count: 0,
+            installing_models: false,
             provenance_summary: None,
             advanced_open: false,
             submit_in_flight: false,
             has_finish_result: false,
+            preview_cache: PreviewCache::new(DEFAULT_PREVIEW_CACHE_CAP),
+            input_preview_path: None,
+            output_preview_path: None,
+            prepare_preview_path: None,
+            preview_layout: PreviewLayout::SideBySide,
+            last_error: None,
+            last_notice: None,
         }
     }
 
     /// Attach a [`JobService`] and subscribe to its wakeable `event_rx` via
     /// `cx.spawn` (`recv().await`, no busy polling).
-    #[allow(dead_code)]
     pub fn attach_job_service(
         &mut self,
         service: JobService,
@@ -93,7 +138,47 @@ impl BirdApp {
         cx.spawn(async move |this, cx| {
             while let Ok(event) = event_rx.recv().await {
                 let updated = this.update(cx, |app, cx| {
-                    if app.queue.apply(event) {
+                    let finished_outcome = match &event {
+                        JobEvent::Finished(_, Ok(outcome)) => Some(outcome.clone()),
+                        _ => None,
+                    };
+                    let failed_msg = match &event {
+                        JobEvent::Finished(_, Err(err)) => Some(err.to_string()),
+                        _ => None,
+                    };
+                    let applied = app.queue.apply(event);
+                    if let Some(outcome) = finished_outcome {
+                        app.submit_in_flight = false;
+                        app.last_error = None;
+                        app.last_notice = Some(format!(
+                            "Saved {}",
+                            outcome
+                                .output_path
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                        ));
+                        let out_path = outcome.output_path;
+                        match app.mode {
+                            ActiveMode::Finish => {
+                                app.has_finish_result = true;
+                                app.finish_form.mark_result_shown();
+                                app.output_preview_path = Some(out_path.clone());
+                            }
+                            ActiveMode::Prepare => {
+                                app.prepare_preview_path = Some(out_path.clone());
+                            }
+                        }
+                        if let Some(preview_src) = outcome.preview_source {
+                            app.request_preview(&preview_src, cx);
+                        } else {
+                            app.request_preview(&out_path, cx);
+                        }
+                    } else if let Some(msg) = failed_msg {
+                        app.submit_in_flight = false;
+                        app.last_error = Some(msg);
+                    }
+                    if applied {
                         cx.notify();
                     }
                 });
@@ -103,6 +188,323 @@ impl BirdApp {
             }
         })
         .detach();
+    }
+
+    /// Refresh model store installation status off the UI thread.
+    pub fn refresh_models_status(cx: &Context<'_, Self>) {
+        let (tx, rx) = async_channel::bounded(1);
+        drop(std::thread::spawn(move || {
+            let result = models_status(None);
+            drop(tx.send_blocking(result));
+        }));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(statuses)) = rx.recv().await {
+                drop(this.update(cx, |app, cx| {
+                    app.total_models_count = statuses.len();
+                    app.installed_models_count = statuses
+                        .iter()
+                        .filter(|s| matches!(s.state, ModelState::Installed))
+                        .count();
+                    app.missing_models_count = app.total_models_count - app.installed_models_count;
+                    cx.notify();
+                }));
+            }
+        })
+        .detach();
+    }
+
+    /// Import pinned models from the default darktable directory off the UI thread.
+    pub fn import_models_async(&mut self, cx: &Context<'_, Self>) {
+        if self.installing_models {
+            return;
+        }
+        self.installing_models = true;
+        self.last_error = None;
+        self.last_notice = Some("Importing models from ~/.local/share/darktable/models...".into());
+        let (tx, rx) = async_channel::bounded(1);
+        drop(std::thread::spawn(move || {
+            let Some(home) = std::env::var_os("HOME") else {
+                drop(tx.send_blocking(Err("HOME environment variable not set".to_string())));
+                return;
+            };
+            let source = PathBuf::from(home).join(".local/share/darktable/models");
+            let result = install_models(&source, None, None)
+                .map(|report| {
+                    format!(
+                        "Imported {} model(s), {} already valid",
+                        report.imported.len(),
+                        report.already_valid.len()
+                    )
+                })
+                .map_err(|e| e.to_string());
+            drop(tx.send_blocking(result));
+        }));
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv().await {
+                drop(this.update(cx, |app, cx| {
+                    app.installing_models = false;
+                    match result {
+                        Ok(msg) => {
+                            app.last_notice = Some(msg);
+                            Self::refresh_models_status(cx);
+                        }
+                        Err(err) => {
+                            app.last_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }));
+            }
+        })
+        .detach();
+    }
+
+    /// Open native multi-select picker for Finish TIFF/JPEG inputs.
+    pub fn choose_finish_inputs(cx: &Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            let files = pick_finish_files().await;
+            if files.is_empty() {
+                return;
+            }
+            drop(this.update(cx, |app, cx| {
+                let first = files.first().cloned();
+                if app.finish_form.output_dir.is_none()
+                    && let Some(ref f) = first
+                    && let Some(parent) = f.parent()
+                {
+                    app.finish_form.output_dir = Some(parent.to_path_buf());
+                }
+                app.finish_form.inputs = files;
+                app.finish_form.mark_dirty();
+                app.recompute_finish_status();
+                app.last_error = None;
+                if let Some(path) = first {
+                    app.input_preview_path = Some(path.clone());
+                    app.request_preview(&path, cx);
+                }
+                cx.notify();
+            }));
+        })
+        .detach();
+    }
+
+    /// Open native folder picker for Finish output directory.
+    pub fn choose_finish_output_dir(cx: &Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(dir) = pick_output_folder().await else {
+                return;
+            };
+            drop(this.update(cx, |app, cx| {
+                app.finish_form.output = None;
+                app.finish_form.output_dir = Some(dir);
+                app.finish_form.mark_dirty();
+                app.recompute_finish_status();
+                cx.notify();
+            }));
+        })
+        .detach();
+    }
+
+    /// Open native picker for an optional Finish detail mask.
+    pub fn choose_mask_file(cx: &Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(path) = pick_mask_file().await else {
+                return;
+            };
+            drop(this.update(cx, |app, cx| {
+                app.finish_form.mask_path = Some(path);
+                app.finish_form.mark_dirty();
+                app.recompute_finish_status();
+                cx.notify();
+            }));
+        })
+        .detach();
+    }
+
+    /// Clear Finish input selection and preview.
+    pub fn clear_finish_inputs(&mut self) {
+        self.finish_form.inputs.clear();
+        self.input_preview_path = None;
+        self.output_preview_path = None;
+        self.recompute_finish_status();
+    }
+
+    /// Clear optional Finish mask selection.
+    pub fn clear_mask(&mut self) {
+        self.finish_form.mask_path = None;
+        self.finish_form.mark_dirty();
+        self.recompute_finish_status();
+    }
+
+    /// Open native multi-select picker for Prepare CR3 inputs.
+    pub fn choose_prepare_inputs(cx: &Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            let files = pick_prepare_files().await;
+            if files.is_empty() {
+                return;
+            }
+            drop(this.update(cx, |app, cx| {
+                let first = files.first().cloned();
+                if app.prepare_form.output_dir.is_none()
+                    && let Some(ref f) = first
+                    && let Some(parent) = f.parent()
+                {
+                    app.prepare_form.output_dir = Some(parent.to_path_buf());
+                }
+                app.prepare_form.inputs = files;
+                app.prepare_status = app.prepare_form.form_status();
+                app.last_error = None;
+                if let Some(path) = first {
+                    app.prepare_preview_path = Some(path.clone());
+                    app.request_preview(&path, cx);
+                }
+                cx.notify();
+            }));
+        })
+        .detach();
+    }
+
+    /// Open native folder picker for Prepare output directory.
+    pub fn choose_prepare_output_dir(cx: &Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(dir) = pick_output_folder().await else {
+                return;
+            };
+            drop(this.update(cx, |app, cx| {
+                app.prepare_form.output_dir = Some(dir);
+                app.prepare_status = app.prepare_form.form_status();
+                cx.notify();
+            }));
+        })
+        .detach();
+    }
+
+    /// Clear Prepare input selection.
+    pub fn clear_prepare_inputs(&mut self) {
+        self.prepare_form.inputs.clear();
+        self.prepare_preview_path = None;
+        self.prepare_status = self.prepare_form.form_status();
+    }
+
+    /// Load and cache a preview texture off the UI thread.
+    pub fn request_preview(&mut self, path: &Path, cx: &Context<'_, Self>) {
+        let mtime = file_mtime(path);
+        if self.preview_cache.get(path, mtime).is_some() {
+            return;
+        }
+        self.preview_cache
+            .insert(path.to_path_buf(), mtime, PreviewState::Loading);
+        let (tx, rx) = async_channel::bounded(1);
+        let path_for_worker = path.to_path_buf();
+        drop(std::thread::spawn(move || {
+            let state = load_preview_state(&path_for_worker, DEFAULT_PREVIEW_MAX_EDGE);
+            drop(tx.send_blocking((path_for_worker, mtime, state)));
+        }));
+        cx.spawn(async move |this, cx| {
+            if let Ok((p, mt, state)) = rx.recv().await {
+                drop(this.update(cx, |app, cx| {
+                    app.preview_cache.insert(p, mt, state);
+                    cx.notify();
+                }));
+            }
+        })
+        .detach();
+    }
+
+    /// Submit validated Finish job(s) to the attached [`JobService`].
+    pub fn submit_finish(&mut self) {
+        let Some(ref service) = self.job_service else {
+            self.last_error = Some("Job service is not initialized.".to_string());
+            return;
+        };
+        let requests = match build_finish_requests(&self.finish_form) {
+            Ok(reqs) => reqs,
+            Err(errors) => {
+                self.last_error = errors
+                    .first()
+                    .map(|e| format!("{}: {}", e.field, e.message));
+                return;
+            }
+        };
+        self.last_error = None;
+        self.last_notice = Some(format!("Queued {} Finish job(s).", requests.len()));
+        self.submit_in_flight = true;
+        for req in requests {
+            let title = match &req {
+                JobRequest::Finish(f) => f
+                    .input
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                JobRequest::Prepare(p) => p
+                    .input
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            };
+            let id = service.submit(req);
+            self.queue.enqueue(id, title, "Finish".to_string());
+        }
+    }
+
+    /// Submit validated Prepare job(s) to the attached [`JobService`].
+    pub fn submit_prepare(&mut self) {
+        let Some(ref service) = self.job_service else {
+            self.last_error = Some("Job service is not initialized.".to_string());
+            return;
+        };
+        let (config, policy) = match self.prepare_form.validate_fields() {
+            Ok(pair) => pair,
+            Err(errors) => {
+                self.last_error = errors
+                    .first()
+                    .map(|e| format!("{}: {}", e.field, e.message));
+                return;
+            }
+        };
+        let Some(out_dir) = self.prepare_form.output_dir.clone() else {
+            self.last_error = Some("Select an output folder for Prepare.".to_string());
+            return;
+        };
+        self.last_error = None;
+        self.submit_in_flight = true;
+        let count = self.prepare_form.inputs.len();
+        self.last_notice = Some(format!("Queued {count} Prepare job(s)."));
+        for input in &self.prepare_form.inputs {
+            let title = input
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let req = JobRequest::Prepare(PrepareRequest {
+                input: input.clone(),
+                output_dir: out_dir.clone(),
+                preset_ref: None,
+                preset_file: None,
+                overrides: PrepareOverrides {
+                    overlap: Some(config.overlap),
+                    keep_orientation: None,
+                },
+                policy,
+                execution_provider: self.prepare_form.ep,
+                model_dir: None,
+            });
+            let id = service.submit(req);
+            self.queue.enqueue(id, title, "Prepare".to_string());
+        }
+    }
+
+    /// Cancel all currently active or queued jobs.
+    pub fn cancel_active_jobs(&self) {
+        if let Some(ref service) = self.job_service {
+            for item in self.queue.items() {
+                if !item.status.is_terminal() {
+                    service.cancel(item.id);
+                }
+            }
+        }
     }
 
     /// Cancel an active or queued job by [`JobId`].
@@ -132,9 +534,24 @@ impl BirdApp {
         &self.prepare_status
     }
 
+    /// Number of installed verified models.
+    pub const fn installed_models_count(&self) -> usize {
+        self.installed_models_count
+    }
+
+    /// Total number of pinned models in the registry.
+    pub const fn total_models_count(&self) -> usize {
+        self.total_models_count
+    }
+
     /// Number of required models reported missing or mismatched.
     pub const fn missing_models_count(&self) -> usize {
         self.missing_models_count
+    }
+
+    /// Whether a model import is currently running.
+    pub const fn installing_models(&self) -> bool {
+        self.installing_models
     }
 
     /// Currently loaded provenance summary, if any.
@@ -163,6 +580,103 @@ impl BirdApp {
             }
         })
         .detach();
+    }
+
+    /// Step Finish overlap by `delta` pixels (clamped to valid multiple of 8).
+    pub fn step_finish_overlap(&mut self, delta: i32) {
+        let cur = self
+            .finish_form
+            .overlap_text
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(64);
+        let max = i32::try_from(self.finish_form.model.tile() / 2).unwrap_or(256);
+        let next = (cur + delta).clamp(8, max);
+        self.finish_form.overlap_text = next.to_string();
+        self.finish_form.mark_dirty();
+        self.recompute_finish_status();
+    }
+
+    /// Step Finish detail amount by `delta` (`0..=100`).
+    pub fn step_detail_amount(&mut self, delta: i32) {
+        let cur = self
+            .finish_form
+            .detail_amount_text
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(20);
+        self.finish_form.detail_amount_text = (cur + delta).clamp(0, 100).to_string();
+        self.finish_form.mark_dirty();
+        self.recompute_finish_status();
+    }
+
+    /// Step Finish detail radius by `delta` centipixels (`0.20..=2.00 px`).
+    pub fn step_detail_radius(&mut self, delta_centipx: i32) {
+        let cur = parse_centipx(&self.finish_form.detail_radius_text, 20, 200)
+            .map_or(80, |v| i32::try_from(v).unwrap_or(80));
+        let next = (cur + delta_centipx).clamp(20, 200);
+        self.finish_form.detail_radius_text = format!("{}.{:02}", next / 100, next % 100);
+        self.finish_form.mark_dirty();
+        self.recompute_finish_status();
+    }
+
+    /// Step Finish detail threshold by `delta` (`0..=16`).
+    pub fn step_detail_threshold(&mut self, delta: i32) {
+        let cur = self
+            .finish_form
+            .detail_threshold_text
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(2);
+        self.finish_form.detail_threshold_text = (cur + delta).clamp(0, 16).to_string();
+        self.finish_form.mark_dirty();
+        self.recompute_finish_status();
+    }
+
+    /// Step Finish mask strength by `delta` (`0..=100`).
+    pub fn step_mask_strength(&mut self, delta: i32) {
+        let cur = self
+            .finish_form
+            .mask_strength_text
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(100);
+        self.finish_form.mask_strength_text = (cur + delta).clamp(0, 100).to_string();
+        self.finish_form.mark_dirty();
+        self.recompute_finish_status();
+    }
+
+    /// Step Finish mask feather by `delta` centipixels (`0.00..=64.00 px`).
+    pub fn step_mask_feather(&mut self, delta_centipx: i32) {
+        let cur = parse_centipx(&self.finish_form.mask_feather_text, 0, 6400)
+            .map_or(800, |v| i32::try_from(v).unwrap_or(800));
+        let next = (cur + delta_centipx).clamp(0, 6400);
+        self.finish_form.mask_feather_text = format!("{}.{:02}", next / 100, next % 100);
+        self.finish_form.mark_dirty();
+        self.recompute_finish_status();
+    }
+
+    /// Step Prepare overlap by `delta` sensor pixels (`16..=512`, multiple of 16).
+    pub fn step_prepare_overlap(&mut self, delta: i32) {
+        let cur = self
+            .prepare_form
+            .overlap_text
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(64);
+        self.prepare_form.overlap_text = (cur + delta).clamp(16, 512).to_string();
+        self.prepare_status = self.prepare_form.form_status();
+    }
+
+    /// Set execution provider for both workflows.
+    pub const fn set_execution_provider(&mut self, ep: ExecutionProvider) {
+        self.finish_form.ep = ep;
+        self.prepare_form.ep = ep;
+    }
+
+    /// Active execution provider.
+    pub const fn execution_provider(&self) -> ExecutionProvider {
+        self.finish_form.ep
     }
 
     /// Toggle the `overwrite` opt-in checkbox on the Prepare form.
@@ -204,6 +718,47 @@ impl BirdApp {
     /// Whether a Finish output preview has been shown at least once.
     pub const fn has_finish_result(&self) -> bool {
         self.has_finish_result
+    }
+
+    /// Current preview layout mode.
+    pub const fn preview_layout(&self) -> PreviewLayout {
+        self.preview_layout
+    }
+
+    /// Set preview layout mode.
+    pub const fn set_preview_layout(&mut self, layout: PreviewLayout) {
+        self.preview_layout = layout;
+    }
+
+    /// Look up the cached preview state for a path, if present.
+    pub fn preview_state_for(&self, path: Option<&PathBuf>) -> Option<&PreviewState> {
+        let p = path?;
+        self.preview_cache.peek(p)
+    }
+
+    /// Path of the current Finish input preview.
+    pub const fn input_preview_path(&self) -> Option<&PathBuf> {
+        self.input_preview_path.as_ref()
+    }
+
+    /// Path of the current Finish output preview.
+    pub const fn output_preview_path(&self) -> Option<&PathBuf> {
+        self.output_preview_path.as_ref()
+    }
+
+    /// Path of the current Prepare preview.
+    pub const fn prepare_preview_path(&self) -> Option<&PathBuf> {
+        self.prepare_preview_path.as_ref()
+    }
+
+    /// Latest error banner message, if any.
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    /// Latest success/info notice message, if any.
+    pub fn last_notice(&self) -> Option<&str> {
+        self.last_notice.as_deref()
     }
 
     /// Switch the Finish mode, auto-pairing its default model while keeping
@@ -290,5 +845,18 @@ mod tests {
     #[test]
     fn window_title_is_birdproc() {
         assert_eq!(WINDOW_TITLE, "Birdproc");
+    }
+
+    #[test]
+    fn steppers_clamp_to_valid_ranges() {
+        let mut app = BirdApp::new();
+        app.step_detail_amount(-50);
+        assert_eq!(app.finish_form().detail_amount_text, "0");
+        app.step_detail_amount(200);
+        assert_eq!(app.finish_form().detail_amount_text, "100");
+        app.step_detail_radius(-500);
+        assert_eq!(app.finish_form().detail_radius_text, "0.20");
+        app.step_detail_radius(500);
+        assert_eq!(app.finish_form().detail_radius_text, "2.00");
     }
 }

@@ -3,11 +3,11 @@
 use std::path::Path;
 
 use bird_workflow::Sidecar;
-use gpui::{Context, IntoElement, ParentElement, Styled, div};
+use gpui::{Context, IntoElement, ParentElement, Styled, div, px};
 
 use crate::app::BirdApp;
 use crate::theme::Theme;
-use crate::views::controls::{action_button, field_row, section_header, warning_banner};
+use crate::views::controls::{action_button, badge, card_title, field_row, warning_banner};
 
 /// Fixed warning displayed whenever a Rescue sidecar is inspected.
 pub const RESCUE_FIXED_WARNING: &str =
@@ -64,13 +64,13 @@ pub fn load_provenance(path: &Path) -> Result<ProvenanceSummary, String> {
     Ok(ProvenanceSummary::from_sidecar(&sidecar))
 }
 
-/// Render the provenance drawer when a summary or error is selected.
+/// Render the provenance drawer when a summary is selected.
 pub fn render_provenance_drawer(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl IntoElement {
     let mut drawer = div()
         .flex()
         .flex_col()
-        .gap(gpui::px(6.0))
-        .p(gpui::px(12.0))
+        .gap(px(6.0))
+        .p(px(12.0))
         .rounded(Theme::RADIUS_MD)
         .border(Theme::BORDER_WIDTH)
         .border_color(Theme::BORDER_SUBTLE)
@@ -81,7 +81,7 @@ pub fn render_provenance_drawer(app: &BirdApp, cx: &Context<'_, BirdApp>) -> imp
                 .flex_row()
                 .justify_between()
                 .items_center()
-                .child(section_header("Provenance"))
+                .child(card_title("Provenance"))
                 .child(action_button(
                     "btn-close-provenance",
                     "Close",
@@ -104,7 +104,7 @@ pub fn render_provenance_drawer(app: &BirdApp, cx: &Context<'_, BirdApp>) -> imp
                 None,
             ))
             .child(field_row(
-                "metadata_preserved",
+                "Metadata preserved",
                 summary.metadata_preserved.to_string(),
                 None,
             ))
@@ -115,7 +115,11 @@ pub fn render_provenance_drawer(app: &BirdApp, cx: &Context<'_, BirdApp>) -> imp
             ));
 
         if summary.ai_enhanced {
-            drawer = drawer.child(div().text_color(Theme::TEXT_PRIMARY).child("AI-enhanced"));
+            drawer = drawer.child(div().flex().flex_row().child(badge(
+                "AI-enhanced",
+                Theme::WARNING_TEXT,
+                Theme::WARNING_BG,
+            )));
         }
 
         if !summary.warnings.is_empty() {
