@@ -186,7 +186,11 @@ pub fn run_prepare(
             ))
         })?;
     }
-    preflight_output(&resolved_out, estimated_bytes, req.policy.overwrite, true)
+    let dest_dir = match resolved_out.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    preflight_output(dest_dir, estimated_bytes, req.policy.overwrite, true)
         .map_err(map_io_error)?;
 
     if cancel.is_cancelled() {

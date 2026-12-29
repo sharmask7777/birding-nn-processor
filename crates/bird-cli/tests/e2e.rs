@@ -92,6 +92,46 @@ fn e2e_finish_dry_run_and_policy_guards() {
 }
 
 #[test]
+fn e2e_finish_crop_mask_deflate_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("bird_full.tif");
+    write_tiny_tiff(&input);
+
+    // Build a matching 64x48 mask file accepted by bird-io::read_mask (TIFF or PNG).
+    let mask_path = dir.path().join("center_mask.tif");
+    write_tiny_tiff(&mask_path);
+
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let out = birdproc()
+        .args([
+            "finish",
+            "--input",
+            input.to_str().unwrap(),
+            "--output-dir",
+            out_dir.to_str().unwrap(),
+            "--crop",
+            "8,6,48,36",
+            "--mask",
+            mask_path.to_str().unwrap(),
+            "--compression",
+            "deflate",
+            "--dry-run",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(parsed["succeeded"], 1);
+    assert_eq!(parsed["failed"], 0);
+    assert!(!out_dir.join("bird_full_x2.tif").exists());
+}
+
+#[test]
 #[ignore = "requires BIRDPROC_TEST_MODEL_DIR with imported ONNX models"]
 fn e2e_real_batch_finish_sidecar_replay_and_skip_existing() {
     let model_dir = std::env::var("BIRDPROC_TEST_MODEL_DIR").unwrap();

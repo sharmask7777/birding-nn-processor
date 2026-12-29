@@ -142,6 +142,35 @@ fn prepare_dry_run_does_not_create_output_dir_and_emits_json() {
 }
 
 #[test]
+fn prepare_dry_run_with_existing_output_dir_succeeds() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("IMG_0001.CR3");
+    fs::write(&input, b"dummy").unwrap();
+    let out_dir = dir.path().join("existing-out");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let assert = birdproc()
+        .args([
+            "prepare",
+            "--input",
+            input.to_str().unwrap(),
+            "--output-dir",
+            out_dir.to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ])
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    let val: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(val["workflow"], "prepare");
+    assert_eq!(val["succeeded"], 1);
+    assert_eq!(val["failed"], 0);
+    assert_eq!(val["items"][0]["status"], "dry_run");
+}
+
+#[test]
 fn prepare_existing_output_without_overwrite_exits_2() {
     let dir = TempDir::new().unwrap();
     let input = dir.path().join("IMG_0001.CR3");

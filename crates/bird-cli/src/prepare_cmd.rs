@@ -213,7 +213,11 @@ fn process_one(
         .is_none_or(|p| p.as_os_str().is_empty() || p.exists());
     if !dry_run || parent_exists {
         resolve_output_path(input, output, policy.overwrite).map_err(|e| map_io_error(&e))?;
-        preflight_output(output, estimated_bytes, policy.overwrite, !dry_run)
+        let dest_dir = match output.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        preflight_output(dest_dir, estimated_bytes, policy.overwrite, !dry_run)
             .map_err(|e| map_io_error(&e))?;
     }
 
