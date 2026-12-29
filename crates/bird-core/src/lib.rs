@@ -13,6 +13,7 @@ pub mod image;
 #[cfg(kani)]
 mod kani_proofs;
 pub mod model;
+pub mod prepare;
 
 pub use bayer_index::{mirror_index, quad_nchw_index, quad_to_sensor_index};
 
@@ -30,3 +31,7 @@ pub use geometry::{
 };
 pub use image::FloatImage;
 pub use model::{Mode, ModelId, UpscaleModel};
+pub use prepare::{
+    DEFAULT_PREPARE_OVERLAP, MAX_PREPARE_OVERLAP, MIN_PREPARE_OVERLAP, PREPARE_SCHEMA_VERSION,
+    PrepareConfig, PrepareOutput, ValidatedPrepare, validate_prepare,
+};

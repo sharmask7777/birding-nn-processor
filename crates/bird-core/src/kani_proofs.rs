@@ -193,3 +193,22 @@ fn bayer_tile_indices_in_bounds() {
     let t_idx = crate::quad_nchw_index(plane, ty, tx, tile_quads);
     assert!(t_idx < nchw_len);
 }
+
+#[kani::proof]
+fn prepare_overlap_valid() {
+    let overlap: u32 = kani::any();
+    let keep_orientation: bool = kani::any();
+    let cfg = crate::PrepareConfig {
+        overlap,
+        keep_orientation,
+        ..crate::PrepareConfig::default()
+    };
+    if let Ok(validated) = crate::validate_prepare(&cfg, RunPolicy::default()) {
+        assert!(validated.overlap >= 16);
+        assert!(validated.overlap <= 512);
+        assert!(validated.overlap.is_multiple_of(16));
+        assert!(validated.keep_orientation);
+        assert!(validated.output == crate::PrepareOutput::LinearDng);
+        assert!(validated.raw_model == crate::ModelId::Okeinla);
+    }
+}

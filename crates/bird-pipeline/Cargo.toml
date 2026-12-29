@@ -7,7 +7,10 @@ version.workspace = true
 
 [dependencies]
 bird-core = { path = "../bird-core" }
+bird-dng = { path = "../bird-dng" }
 bird-io = { path = "../bird-io" }
+bird-models = { path = "../bird-models" }
+bird-raw = { path = "../bird-raw" }
 thiserror = "2"
 
 [lints]

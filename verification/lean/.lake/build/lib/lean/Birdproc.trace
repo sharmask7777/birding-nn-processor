@@ -1,10 +1,10 @@
 {"synthetic": false,
  "schemaVersion": "2025-09-10",
  "outputs":
- {"o": ["7e7a04ccc8a5d9e0.olean"],
+ {"o": ["40f439e87174639c.olean"],
   "m": false,
-  "i": "81735b9e13581da3.ilean",
-  "c": "6fdd4cfeaf6247b8.c"},
+  "i": "3b63c023d6899673.ilean",
+  "c": "c61491fb47f94f28.c"},
  "log":
  [{"message":
    ".> LEAN_PATH=/Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/lib/lean /Users/shaleensharma/.elan/toolchains/leanprover--lean4---v4.37.1/bin/lean /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/Birdproc.lean -o /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/lib/lean/Birdproc.olean -i /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/lib/lean/Birdproc.ilean -c /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/ir/Birdproc.c --setup /Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/.lake/build/ir/Birdproc.setup.json --json",
@@ -18,7 +18,9 @@
       ["Birdproc.Blend transitive imports (legacy)", "00000000000006bb"],
       ["Birdproc.Blend:importAllArts", "36622bb3bf9be9e3"],
       ["Birdproc.Recipe transitive imports (legacy)", "00000000000006bb"],
-      ["Birdproc.Recipe:importAllArts", "da7b2679394b24f8"]]]]],
+      ["Birdproc.Recipe:importAllArts", "da7b2679394b24f8"],
+      ["Birdproc.Prepare transitive imports (legacy)", "00000000000006bb"],
+      ["Birdproc.Prepare:importAllArts", "7931bae5de96e52f"]]]]],
   ["libs",
    [["import dynlibs", "00000000000006bb"],
     ["package external libraries", "00000000000006bb"],
@@ -27,10 +29,10 @@
   ["Lean 4.37.1, commit 6be762c4573d467cf3159beda61a8e74cc269a36",
    "485c9e081f019b16"],
   ["/Users/shaleensharma/workplace/gemini_ws/birding_processor/verification/lean/Birdproc.lean",
-   "f0859597e9405a7d"],
+   "7cc3a7d1edce0c69"],
   ["options", [["-DwarningAsError=true", "a61e1d61617d04e8"]]],
   ["isModule: false", "feefd2a0d3a1847e"],
   ["Module.name: Birdproc", "2cfd33a5adb39067"],
   ["Package.id?: (some birdproc)", "7778bd60dfc8f1c9"],
   ["Module.leanArgs: #[]", "00000000000006bb"]],
- "depHash": "704fac529225f838"}
+ "depHash": "055637b68dd19dd2"}
