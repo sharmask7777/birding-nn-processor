@@ -224,3 +224,15 @@ pub(crate) fn build_coreml_session(
         .commit_from_file(path)
         .map_err(|e| ModelError::Runtime(e.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_env_returns_same_singleton_pointer() {
+        let first = shared_env().expect("first shared_env init should succeed");
+        let second = shared_env().expect("second shared_env call should succeed");
+        assert!(std::ptr::eq(first, second));
+    }
+}

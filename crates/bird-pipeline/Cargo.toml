@@ -3,6 +3,7 @@ name = "bird-pipeline"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish = false
 version.workspace = true
 
 [dependencies]

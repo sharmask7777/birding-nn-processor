@@ -17,6 +17,8 @@ mod preview;
 #[allow(dead_code)]
 mod queue;
 mod theme;
+#[cfg(test)]
+mod uat_tests;
 mod views;
 
 use std::sync::Arc;

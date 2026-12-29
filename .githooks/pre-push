@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+echo "[pre-push] Checking formatting..."
+cargo fmt --all --check
+
+echo "[pre-push] Running clippy (-D warnings)..."
+cargo clippy --workspace --all-targets -- -D warnings
+
+echo "[pre-push] Running workspace tests..."
+cargo test --workspace
+
+echo "[pre-push] Checking for forbidden unsafe/sorry tokens..."
+if grep -rnE '(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)' crates/; then
+  echo "[pre-push] ERROR: found 'unsafe' token under crates/" >&2
+  exit 1
+fi
+if grep -rnE '(^|[^A-Za-z0-9_])sorry([^A-Za-z0-9_]|$)' verification/lean/Birdproc/ verification/lean/Birdproc.lean; then
+  echo "[pre-push] ERROR: found 'sorry' token under verification/lean/" >&2
+  exit 1
+fi
+
+echo "[pre-push] Building birdproc-app and checking system fonts..."
+cargo build --release -p bird-ui --bin birdproc-app
+./target/release/birdproc-app --check-fonts
+
+if command -v lake >/dev/null 2>&1; then
+  echo "[pre-push] Verifying Lean 4 proofs..."
+  (cd verification/lean && lake build)
+else
+  echo "[pre-push] WARNING: lake not found; skipping Lean 4 check" >&2
+fi
+
+if command -v cargo-deny >/dev/null 2>&1; then
+  echo "[pre-push] Running cargo deny check..."
+  cargo deny check
+else
+  echo "[pre-push] WARNING: cargo-deny not found; skipping cargo deny check" >&2
+fi
+
+if command -v cargo-machete >/dev/null 2>&1; then
+  echo "[pre-push] Running cargo machete..."
+  cargo machete
+else
+  echo "[pre-push] WARNING: cargo-machete not found; skipping cargo machete" >&2
+fi
+
+echo "[pre-push] All pre-push checks passed."

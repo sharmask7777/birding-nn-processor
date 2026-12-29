@@ -5,8 +5,13 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  check:
+  ci:
+    name: Build, Lint, Tests & Supply Chain
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -14,11 +19,96 @@ jobs:
         with:
           toolchain: "1.100.0"
           components: rustfmt, clippy
+      - name: Ensure Metal Toolchain is available
+        run: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-machete
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests (includes shifted-left UAT)
+        run: cargo test --workspace
+      - name: Static unsafe and sorry guards
+        run: |
+          if grep -rnE '(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)' crates/; then
+            echo "error: found 'unsafe' token under crates/" >&2
+            exit 1
+          fi
+          if grep -rnE '(^|[^A-Za-z0-9_])sorry([^A-Za-z0-9_]|$)' verification/lean/Birdproc/ verification/lean/Birdproc.lean; then
+            echo "error: found 'sorry' token under verification/lean/" >&2
+            exit 1
+          fi
+      - name: Build birdproc-app and verify system fonts
+        run: |
+          cargo build --release -p bird-ui --bin birdproc-app
+          ./target/release/birdproc-app --check-fonts
+      - name: cargo deny check
+        run: cargo deny check
+      - name: cargo machete
+        run: cargo machete
+
+  lean:
+    name: Lean 4 Proofs
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install elan and build Lean 4 proofs
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd verification/lean
+          lake build
+
+  miri:
+    name: Nightly Miri (bird-core)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly
           components: miri
-      - name: Install cargo-deny and cargo-machete
-        run: cargo install --locked cargo-deny cargo-machete
-      - name: Run CI checks
-        run: ./scripts/ci.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: miri
+      - name: Run Miri tests on bird-core
+        run: cargo +nightly miri test -p bird-core
+
+  kani:
+    name: Kani Proofs (bird-core)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.kani
+            ~/.cargo/bin/cargo-kani
+            ~/.cargo/bin/kani
+          key: kani-${{ runner.os }}-0.68.0
+      - name: Install Kani 0.68.0
+        run: |
+          if ! command -v cargo-kani >/dev/null 2>&1; then
+            cargo install --locked kani-verifier --version 0.68.0
+            cargo kani setup
+          fi
+      - name: Run 7 fast Kani harnesses
+        run: |
+          cargo kani -p bird-core \
+            --harness axis_spans_cover_bounded \
+            --harness axis_weights_positive \
+            --harness weight_accumulator_no_overflow \
+            --harness crop_output_checked \
+            --harness mask_alpha_bounded \
+            --harness bayer_tile_indices_in_bounds \
+            --harness prepare_overlap_valid
