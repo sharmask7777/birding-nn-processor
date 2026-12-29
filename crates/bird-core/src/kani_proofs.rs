@@ -1,6 +1,9 @@
 //! Bounded Kani model-checking harnesses for `bird-core`.
 
-use crate::{axis_spans, axis_weights, checked_weight_sum};
+use crate::{
+    CropRect, FinishConfig, ImageDims, MAX_OUTPUT_PIXELS, Mode, RunPolicy, UpscaleModel,
+    axis_spans, axis_weights, checked_weight_sum, validate_finish, validate_finish_fields,
+};
 
 #[kani::proof]
 #[kani::unwind(16)]
@@ -67,4 +70,75 @@ fn weight_accumulator_no_overflow() {
         return;
     };
     assert!(sum <= 9 * MAX_WEIGHT);
+}
+
+#[kani::proof]
+fn validate_policy_gates() {
+    let mode_idx: u8 = kani::any();
+    let model_idx: u8 = kani::any();
+    let allow_generative: bool = kani::any();
+    let allow_4x: bool = kani::any();
+    let overlap: u32 = kani::any();
+    kani::assume(mode_idx < 2);
+    kani::assume(model_idx < 4);
+    kani::assume(overlap <= 128 && overlap.is_multiple_of(8));
+
+    let mode = if mode_idx == 0 {
+        Mode::Faithful
+    } else {
+        Mode::Rescue
+    };
+    let model = match model_idx {
+        0 => UpscaleModel::RealPlkSrX2,
+        1 => UpscaleModel::BsrGanX2,
+        2 => UpscaleModel::RealPlkSrX4,
+        _ => UpscaleModel::BsrGanX4,
+    };
+    let mut cfg = FinishConfig::faithful();
+    cfg.mode = mode;
+    cfg.upscale_model = model;
+    cfg.overlap = overlap;
+    let policy = RunPolicy {
+        allow_generative,
+        allow_4x,
+        overwrite: false,
+    };
+
+    if validate_finish_fields(&cfg, policy).is_ok() {
+        assert!((mode == Mode::Faithful) == !model.is_generative());
+        assert!((mode == Mode::Rescue) == model.is_generative());
+        assert!(!model.is_generative() || allow_generative);
+        assert!(model.scale() != 4 || allow_4x);
+    }
+}
+
+#[kani::proof]
+fn crop_output_checked() {
+    let in_w: u32 = kani::any();
+    let in_h: u32 = kani::any();
+    let x: u32 = kani::any();
+    let y: u32 = kani::any();
+    let w: u32 = kani::any();
+    let h: u32 = kani::any();
+    let Ok(input) = ImageDims::new(in_w, in_h) else {
+        return;
+    };
+
+    let mut cfg = FinishConfig::faithful();
+    cfg.crop = Some(CropRect {
+        x,
+        y,
+        width: w,
+        height: h,
+    });
+    if let Ok(validated) = validate_finish(&cfg, RunPolicy::default(), input) {
+        let c = validated.crop;
+        let scale = u64::from(cfg.upscale_model.scale());
+        assert!(c.width > 0 && c.height > 0);
+        assert!(u64::from(c.x) + u64::from(c.width) <= u64::from(input.width()));
+        assert!(u64::from(c.y) + u64::from(c.height) <= u64::from(input.height()));
+        assert!(u64::from(validated.output_dims.width()) == u64::from(c.width) * scale);
+        assert!(u64::from(validated.output_dims.height()) == u64::from(c.height) * scale);
+        assert!(validated.output_dims.pixel_count() <= MAX_OUTPUT_PIXELS);
+    }
 }

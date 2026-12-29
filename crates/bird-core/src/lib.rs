@@ -4,16 +4,26 @@
 
 pub mod blend;
 pub mod cancel;
+pub mod config;
+pub mod crop;
 pub mod error;
 pub mod geometry;
 pub mod image;
 #[cfg(kani)]
 mod kani_proofs;
+pub mod model;
 
 pub use blend::{axis_weights, checked_weight_sum, tile_weight};
 pub use cancel::CancelToken;
+pub use config::{
+    DetailConfig, FINISH_SCHEMA_VERSION, FinishConfig, MaskConfig, OutputConfig, OutputFormat,
+    RunPolicy, TiffCompression, ValidatedFinish, parse_centipx, validate_finish,
+    validate_finish_fields,
+};
+pub use crop::CropRect;
 pub use error::CoreError;
 pub use geometry::{
     AxisSpan, ImageDims, MAX_OUTPUT_PIXELS, MAX_SOURCE_PIXELS, TileSpan, axis_spans, tile_spans,
 };
 pub use image::FloatImage;
+pub use model::{Mode, ModelId, UpscaleModel};

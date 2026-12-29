@@ -1,0 +1,12 @@
+schema_version = 1
+mode = "rescue"
+upscale_model = "bsrgan_x2"
+overlap = 64
+
+[detail]
+amount = 0
+radius_centipx = 80
+threshold = 2
+
+[output]
+format = "tiff16"
