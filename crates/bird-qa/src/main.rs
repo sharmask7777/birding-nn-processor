@@ -38,6 +38,10 @@ const MIN_NON_TRIVIAL_SEAM_STEP: f64 = 1e-4;
 const MAX_FINISH_CLIP_DELTA_PCT: f64 = 0.1;
 /// Maximum allowed local luminance variance increase in the smoothest flat patches.
 const MAX_NOISE_DELTA: f64 = 1e-4;
+/// Maximum allowed absolute Rec.709 luminance mean drift (0..255 sRGB units).
+const MAX_LUMA_DELTA: f64 = 3.0;
+/// Maximum allowed mean saturation drop (`output - input < -threshold`, 0..255 sRGB units).
+const MAX_SAT_DROP: f64 = 3.0;
 
 #[derive(Debug, Parser)]
 #[command(name = "bird-qa", version, about)]
@@ -78,6 +82,12 @@ struct FinishCheckArgs {
     /// Upscale factor applied by Finish.
     #[arg(long, default_value_t = 2)]
     scale: u32,
+    /// Maximum allowed absolute Rec.709 luminance mean drift in 0..255 sRGB units.
+    #[arg(long, default_value_t = MAX_LUMA_DELTA)]
+    max_luma_delta: f64,
+    /// Maximum allowed mean saturation drop in 0..255 sRGB units.
+    #[arg(long, default_value_t = MAX_SAT_DROP)]
+    max_sat_drop: f64,
 }
 
 /// Shift-left Finish quality-gate report printed as JSON on stdout.
@@ -99,6 +109,15 @@ struct FinishQaReport {
     input_flat_variance: f64,
     output_flat_variance: f64,
     noise_delta: f64,
+    input_mean_rgb: [f64; 3],
+    output_mean_rgb: [f64; 3],
+    mean_delta_rgb: [f64; 3],
+    mean_delta_luma: f64,
+    input_mean_sat: f64,
+    output_mean_sat: f64,
+    sat_delta: f64,
+    max_luma_delta: f64,
+    max_sat_drop: f64,
     failures: Vec<String>,
 }
 
@@ -703,12 +722,70 @@ fn compute_flat_noise_metrics(input: &RgbImage, output: &RgbImage, scale: u32) -
     (in_mean, out_mean, out_mean - in_mean)
 }
 
+/// Full-image tone and saturation drift metrics in 0..255 sRGB units.
+struct ToneMetrics {
+    input_mean_rgb: [f64; 3],
+    output_mean_rgb: [f64; 3],
+    mean_delta_rgb: [f64; 3],
+    mean_delta_luma: f64,
+    input_mean_sat: f64,
+    output_mean_sat: f64,
+    sat_delta: f64,
+}
+
+fn mean_saturation(img: &RgbImage) -> f64 {
+    if img.pixels.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0.0_f64;
+    for px in &img.pixels {
+        let max_c = px[0].max(px[1]).max(px[2]);
+        let min_c = px[0].min(px[1]).min(px[2]);
+        sum += max_c - min_c;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let mean = sum / img.pixels.len() as f64;
+    mean
+}
+
+fn compute_tone_metrics(input: &RgbImage, output: &RgbImage) -> ToneMetrics {
+    let in_norm = global_mean(input);
+    let out_norm = global_mean(output);
+    let input_mean_rgb = [in_norm[0] * 255.0, in_norm[1] * 255.0, in_norm[2] * 255.0];
+    let output_mean_rgb = [
+        out_norm[0] * 255.0,
+        out_norm[1] * 255.0,
+        out_norm[2] * 255.0,
+    ];
+    let mean_delta_rgb = [
+        output_mean_rgb[0] - input_mean_rgb[0],
+        output_mean_rgb[1] - input_mean_rgb[1],
+        output_mean_rgb[2] - input_mean_rgb[2],
+    ];
+    let mean_delta_luma = luma(output_mean_rgb) - luma(input_mean_rgb);
+    let input_mean_sat = mean_saturation(input) * 255.0;
+    let output_mean_sat = mean_saturation(output) * 255.0;
+    let sat_delta = output_mean_sat - input_mean_sat;
+
+    ToneMetrics {
+        input_mean_rgb,
+        output_mean_rgb,
+        mean_delta_rgb,
+        mean_delta_luma,
+        input_mean_sat,
+        output_mean_sat,
+        sat_delta,
+    }
+}
+
 fn evaluate_finish(
     input: &RgbImage,
     output: &RgbImage,
     tile: u32,
     overlap: u32,
     scale: u32,
+    max_luma_delta: f64,
+    max_sat_drop: f64,
 ) -> FinishQaReport {
     let (seam_ratio, seam_boundary_step, seam_interior_step, seam_boundary_samples) =
         compute_seam_metrics(output, tile, overlap, scale);
@@ -717,6 +794,7 @@ fn evaluate_finish(
     let clipping_delta_pct = output_clipped_pct - input_clipped_pct;
     let (input_flat_variance, output_flat_variance, noise_delta) =
         compute_flat_noise_metrics(input, output, scale);
+    let tone = compute_tone_metrics(input, output);
 
     let mut failures = Vec::new();
     if seam_boundary_samples > 0 && seam_ratio > MAX_SEAM_RATIO {
@@ -732,6 +810,18 @@ fn evaluate_finish(
     if noise_delta > MAX_NOISE_DELTA {
         failures.push(format!(
             "flat-region noise delta {noise_delta:.6} exceeds {MAX_NOISE_DELTA:.6}"
+        ));
+    }
+    if tone.mean_delta_luma.abs() > max_luma_delta {
+        failures.push(format!(
+            "luminance drift {:+.3} exceeds +/-{max_luma_delta:.3} (0..255 sRGB)",
+            tone.mean_delta_luma
+        ));
+    }
+    if tone.sat_delta < -max_sat_drop {
+        failures.push(format!(
+            "saturation delta {:+.3} drops below -{max_sat_drop:.3} (0..255 sRGB)",
+            tone.sat_delta
         ));
     }
 
@@ -752,15 +842,44 @@ fn evaluate_finish(
         input_flat_variance,
         output_flat_variance,
         noise_delta,
+        input_mean_rgb: tone.input_mean_rgb,
+        output_mean_rgb: tone.output_mean_rgb,
+        mean_delta_rgb: tone.mean_delta_rgb,
+        mean_delta_luma: tone.mean_delta_luma,
+        input_mean_sat: tone.input_mean_sat,
+        output_mean_sat: tone.output_mean_sat,
+        sat_delta: tone.sat_delta,
+        max_luma_delta,
+        max_sat_drop,
         failures,
     }
 }
 
 fn run(args: &Args) -> Result<bool, String> {
     if let Some(Command::FinishCheck(fc)) = &args.command {
+        if !fc.max_luma_delta.is_finite() || fc.max_luma_delta < 0.0 {
+            return Err(format!(
+                "--max-luma-delta must be a non-negative finite number, got {}",
+                fc.max_luma_delta
+            ));
+        }
+        if !fc.max_sat_drop.is_finite() || fc.max_sat_drop < 0.0 {
+            return Err(format!(
+                "--max-sat-drop must be a non-negative finite number, got {}",
+                fc.max_sat_drop
+            ));
+        }
         let input = load_tiff_rgb(&fc.input)?;
         let output = load_tiff_rgb(&fc.output)?;
-        let report = evaluate_finish(&input, &output, fc.tile, fc.overlap, fc.scale);
+        let report = evaluate_finish(
+            &input,
+            &output,
+            fc.tile,
+            fc.overlap,
+            fc.scale,
+            fc.max_luma_delta,
+            fc.max_sat_drop,
+        );
         let json = serde_json::to_string_pretty(&report)
             .map_err(|e| format!("failed to serialize Finish QA report: {e}"))?;
         println!("{json}");
@@ -906,12 +1025,126 @@ mod tests {
     fn finish_clean_ramp_passes_all_gates() {
         let input = ramp_image(32, 32);
         let output = ramp_image(64, 64);
-        let report = evaluate_finish(&input, &output, 20, 4, 2);
+        let report = evaluate_finish(&input, &output, 20, 4, 2, MAX_LUMA_DELTA, MAX_SAT_DROP);
         assert!(report.passed, "failures: {:?}", report.failures);
         assert!(report.seam_boundary_samples > 0);
         assert!(report.seam_ratio <= MAX_SEAM_RATIO);
         assert!(report.clipping_delta_pct <= MAX_FINISH_CLIP_DELTA_PCT);
         assert!(report.noise_delta <= MAX_NOISE_DELTA);
+        assert!(report.mean_delta_luma.abs() <= MAX_LUMA_DELTA);
+        assert!(report.sat_delta >= -MAX_SAT_DROP);
+    }
+
+    #[test]
+    fn finish_identical_color_image_reports_zero_tone_drift() {
+        let input = solid_image(32, 32, [0.2, 0.5, 0.8]);
+        let output = solid_image(64, 64, [0.2, 0.5, 0.8]);
+        let report = evaluate_finish(&input, &output, 20, 4, 2, MAX_LUMA_DELTA, MAX_SAT_DROP);
+        assert!(report.passed, "failures: {:?}", report.failures);
+        for c in 0..3 {
+            assert!(report.mean_delta_rgb[c].abs() < 1e-9);
+            assert!((report.output_mean_rgb[c] - report.input_mean_rgb[c]).abs() < 1e-9);
+        }
+        assert!(report.mean_delta_luma.abs() < 1e-9);
+        assert!((report.input_mean_sat - 153.0).abs() < 1e-9);
+        assert!((report.output_mean_sat - 153.0).abs() < 1e-9);
+        assert!(report.sat_delta.abs() < 1e-9);
+    }
+
+    #[test]
+    fn finish_subtle_luma_lift_passes_default_but_respects_custom_threshold() {
+        let lift = 1.1 / 255.0;
+        let input = solid_image(32, 32, [0.4, 0.4, 0.4]);
+        let output = solid_image(64, 64, [0.4 + lift, 0.4 + lift, 0.4 + lift]);
+
+        let default_report =
+            evaluate_finish(&input, &output, 20, 4, 2, MAX_LUMA_DELTA, MAX_SAT_DROP);
+        assert!(
+            default_report.passed,
+            "failures: {:?}",
+            default_report.failures
+        );
+        assert!((default_report.mean_delta_luma - 1.1).abs() < 1e-9);
+        for delta in default_report.mean_delta_rgb {
+            assert!((delta - 1.1).abs() < 1e-9);
+        }
+
+        let strict_report = evaluate_finish(&input, &output, 20, 4, 2, 1.0, MAX_SAT_DROP);
+        assert!(!strict_report.passed);
+        assert!(
+            strict_report
+                .failures
+                .iter()
+                .any(|f| f.contains("luminance drift"))
+        );
+    }
+
+    #[test]
+    fn finish_double_gamma_washed_out_fails_tone_and_sat_gates() {
+        let rgb = [0.2, 0.4, 0.6];
+        let input = solid_image(32, 32, rgb);
+        let washed = [
+            rgb[0].powf(1.0 / 2.2),
+            rgb[1].powf(1.0 / 2.2),
+            rgb[2].powf(1.0 / 2.2),
+        ];
+        let output = solid_image(64, 64, washed);
+
+        let report = evaluate_finish(&input, &output, 20, 4, 2, MAX_LUMA_DELTA, MAX_SAT_DROP);
+        assert!(!report.passed);
+        assert!(report.mean_delta_luma > MAX_LUMA_DELTA);
+        assert!(report.sat_delta < -MAX_SAT_DROP);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|f| f.contains("luminance drift"))
+        );
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|f| f.contains("saturation delta"))
+        );
+    }
+
+    #[test]
+    fn finish_lifted_black_point_fails_luma_gate() {
+        let input = solid_image(32, 32, [0.1, 0.1, 0.1]);
+        let output = solid_image(64, 64, [0.18, 0.18, 0.18]);
+        let report = evaluate_finish(&input, &output, 20, 4, 2, MAX_LUMA_DELTA, MAX_SAT_DROP);
+        assert!(!report.passed);
+        assert!(report.mean_delta_luma > MAX_LUMA_DELTA);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|f| f.contains("luminance drift"))
+        );
+    }
+
+    #[test]
+    fn finish_desaturated_output_fails_saturation_gate() {
+        let rgb = [0.2, 0.5, 0.8];
+        let y = luma(rgb);
+        let input = solid_image(32, 32, rgb);
+        // Preserve luminance while cutting chroma in half.
+        let desat = [
+            y + 0.5 * (rgb[0] - y),
+            y + 0.5 * (rgb[1] - y),
+            y + 0.5 * (rgb[2] - y),
+        ];
+        let output = solid_image(64, 64, desat);
+        let report = evaluate_finish(&input, &output, 20, 4, 2, MAX_LUMA_DELTA, MAX_SAT_DROP);
+        assert!(!report.passed);
+        assert!(report.mean_delta_luma.abs() < 1e-9);
+        assert!(report.sat_delta < -MAX_SAT_DROP);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|f| f.contains("saturation delta"))
+        );
     }
 
     #[test]
@@ -924,7 +1157,7 @@ mod tests {
                 output.pixels[y * 64 + x] = [0.6, 0.6, 0.6];
             }
         }
-        let report = evaluate_finish(&input, &output, 20, 4, 2);
+        let report = evaluate_finish(&input, &output, 20, 4, 2, MAX_LUMA_DELTA, MAX_SAT_DROP);
         assert!(!report.passed);
         assert!(report.seam_ratio > MAX_SEAM_RATIO);
         assert!(report.failures.iter().any(|f| f.contains("seam ratio")));
@@ -938,7 +1171,7 @@ mod tests {
         for px in output.pixels.iter_mut().take(16) {
             *px = [1.0, 1.0, 1.0];
         }
-        let report = evaluate_finish(&input, &output, 20, 4, 2);
+        let report = evaluate_finish(&input, &output, 20, 4, 2, MAX_LUMA_DELTA, MAX_SAT_DROP);
         assert!(!report.passed);
         assert!(report.clipping_delta_pct > MAX_FINISH_CLIP_DELTA_PCT);
         assert!(report.failures.iter().any(|f| f.contains("clipping delta")));
@@ -955,7 +1188,7 @@ mod tests {
                 output.pixels[y * 64 + x] = [v, v, v];
             }
         }
-        let report = evaluate_finish(&input, &output, 20, 4, 2);
+        let report = evaluate_finish(&input, &output, 20, 4, 2, MAX_LUMA_DELTA, MAX_SAT_DROP);
         assert!(!report.passed);
         assert!(report.noise_delta > MAX_NOISE_DELTA);
         assert!(
