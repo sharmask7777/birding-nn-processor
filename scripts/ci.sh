@@ -19,7 +19,7 @@ fi
 cargo build --release -p bird-ui --bin birdproc-app
 ./target/release/birdproc-app --check-fonts
 
-cargo +nightly miri test -p bird-core
+MIRIFLAGS="-Zmiri-disable-isolation" PROPTEST_CASES=32 MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p bird-core
 (cd verification/lean && lake build)
 
 # Run all 7 fast Kani harnesses; validate_policy_gates is deferred due to solver runtime

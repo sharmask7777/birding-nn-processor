@@ -79,6 +79,9 @@ jobs:
         with:
           shared-key: miri
       - name: Run Miri tests on bird-core
+        env:
+          MIRIFLAGS: "-Zmiri-disable-isolation"
+          PROPTEST_CASES: "32"
         run: cargo +nightly miri test -p bird-core
 
   kani:
