@@ -1,0 +1,24 @@
+[package]
+name = "bird-ui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "birdproc-app"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+bird-core = { path = "../bird-core" }
+bird-io = { path = "../bird-io" }
+bird-models = { path = "../bird-models" }
+bird-workflow = { path = "../bird-workflow" }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+rfd = "=0.18.0"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+crossbeam-channel = "=0.5.17"
+async-channel = "2"

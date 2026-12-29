@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/bird-core", "crates/bird-io", "crates/bird-models", "crates/bird-pipeline", "crates/bird-workflow", "crates/bird-cli", "crates/bird-raw", "crates/bird-dng", "crates/bird-qa"]
+members = ["crates/bird-core", "crates/bird-io", "crates/bird-models", "crates/bird-pipeline", "crates/bird-workflow", "crates/bird-cli", "crates/bird-raw", "crates/bird-dng", "crates/bird-qa", "crates/bird-ui"]
 
 [workspace.package]
 edition = "2024"
