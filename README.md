@@ -56,6 +56,25 @@ For offline ONNX Runtime loading, set `ORT_DYLIB_PATH` to a local `libonnxruntim
 - **Colour gate status**: **PENDING REAL R7 FIXTURES** (tracked in [docs/qa/prepare-colour-gate.md](docs/qa/prepare-colour-gate.md); run via `scripts/qa_prepare_colour.sh` and `bird-qa`).
 - **Deferred metadata**: Lens EXIF SubIFD and embedded preview SubIFD are deferred until after colour-gate sign-off.
 
+## Desktop App (GPUI)
+
+Birdproc includes a native GPU-rendered GPUI desktop app (`birdproc-app`) built over the same `bird-workflow` orchestration engine as the CLI.
+
+```sh
+# Build and launch the release app
+./scripts/run-ui.sh
+
+# Or build directly
+cargo build --release -p bird-ui
+```
+
+- **Finish screen**: Select one or more 16-bit sRGB TIFF inputs, pick a preset (`faithful`, `rescue`, or user presets), edit/validate all Finish parameters inline, view pre-run estimates, run jobs sequentially off the UI thread, and compare Before/After previews.
+- **Prepare screen**: Select Canon EOS R7 `.CR3` files, set output directory, preview the derived `<stem>.linear.dng` path, and run Prepare. If required models are missing or mismatched, a setup panel offers in-app import and the equivalent CLI command.
+- **Opt-in safety checkboxes**: `allow_generative` and `allow_4x` are off by default, are never saved in presets or restored from sidecars, and map directly to `--allow-generative` and `--allow-4x`. `overwrite` maps to `--overwrite`.
+- **Previews**: Finish TIFF/JPEG inputs are decoded off the UI thread and downscaled to at most **2048 px** on the long edge as BGRA `RenderImage` textures (no full-resolution GPU texture). `.CR3` and `.linear.dng` files show an honest metadata / open-in-darktable card. Final 100% inspection belongs in darktable.
+- **Queue, cancellation & sidecars**: A single worker executes one inference job at a time. Cancelling a running or queued job uses `CancelToken` and writes no output. Each completed job writes a `.birdproc.json` sidecar whose provenance summary (without absolute paths) can be inspected in the queue drawer.
+- **Manual smoke checklist**: See [docs/qa/ui-smoke.md](docs/qa/ui-smoke.md).
+
 ## Presets & Finish CLI
 
 Built-in presets:
@@ -125,5 +144,5 @@ Key boundaries:
 ## Known Limitations
 
 - Prepare colour gate is pending sign-off on real Canon EOS R7 grey-card and 24-patch colour-chart fixtures.
-- No GPUI desktop interface yet (Plan 03).
 - BSRGAN (`rescue`) is not SOTA diffusion and cannot repair missed focus.
+- GPUI previews are capped at 2048 px on the long edge; RAW `.CR3` and `.linear.dng` files use an open-in-darktable card instead of an in-app RAW preview.
