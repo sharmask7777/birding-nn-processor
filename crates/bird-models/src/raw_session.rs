@@ -330,6 +330,8 @@ pub fn run_frame_with_engine<E: RawTileEngine>(
     }
 
     let mut rgb = Vec::with_capacity(out_len);
+    let mut nonzero_out_count = 0u64;
+    let mut clamped_low_count = 0u64;
     for (px, &w_sum) in weights.iter().enumerate() {
         let base = px * 3;
         if w_sum <= 0.0 {
@@ -346,14 +348,35 @@ pub fn run_frame_with_engine<E: RawTileEngine>(
                 )));
             }
             if (0.0..=1.0).contains(&v) {
+                if v > 0.0 {
+                    nonzero_out_count += 1;
+                }
                 rgb.push(v);
             } else {
+                if v < 0.0 {
+                    clamped_low_count += 1;
+                }
                 clamped_count += 1;
-                rgb.push(v.clamp(0.0, 1.0));
+                let clamped = v.clamp(0.0, 1.0);
+                if clamped > 0.0 {
+                    nonzero_out_count += 1;
+                }
+                rgb.push(clamped);
             }
         }
     }
     drop(weights);
+
+    // Fail fast if a lit frame collapsed to black (e.g. broken sign/scale match_gain).
+    let input_mean = equal_rgb_input_mean(frame, &scales);
+    let out_total = out_len as u64;
+    if input_mean > 0.005
+        && (nonzero_out_count == 0 || clamped_low_count.saturating_mul(100) >= out_total * 99)
+    {
+        return Err(ModelError::InvalidOutput(format!(
+            "raw denoiser output collapsed to black (input_mean={input_mean:.4}, nonzero={nonzero_out_count}/{out_total}, clamped_low={clamped_low_count})"
+        )));
+    }
 
     if clamped_count > 0 {
         warnings.push(format!(
@@ -366,4 +389,33 @@ pub fn run_frame_with_engine<E: RawTileEngine>(
         data: rgb,
     };
     Ok((image, warnings))
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn equal_rgb_input_mean(frame: &BayerFrame, scales: &[f32; 4]) -> f64 {
+    let w = frame.dims.width() as usize;
+    let h = frame.dims.height() as usize;
+    let qw = w / 2;
+    let qh = h / 2;
+    let q_count = qw.saturating_mul(qh);
+    if q_count == 0 {
+        return 0.0;
+    }
+    let mut sums = [0.0f64; 4];
+    for plane in 0..4 {
+        let black = f32::from(frame.black[plane]);
+        let inv = scales[plane];
+        for qy in 0..qh {
+            for qx in 0..qw {
+                let s_idx = quad_to_sensor_index(qx, qy, plane, w);
+                let raw = f32::from(frame.samples[s_idx]);
+                sums[plane] += f64::from((raw - black).max(0.0) * inv);
+            }
+        }
+    }
+    let qc = q_count as f64;
+    let mean_r = sums[0] / qc;
+    let mean_g = f64::midpoint(sums[1], sums[2]) / qc;
+    let mean_b = sums[3] / qc;
+    (mean_r + mean_g + mean_b) / 3.0
 }
