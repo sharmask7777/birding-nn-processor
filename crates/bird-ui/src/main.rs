@@ -2,8 +2,11 @@
 
 #![forbid(unsafe_code)]
 #![allow(unreachable_pub)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod app;
+#[allow(dead_code)]
+mod form;
 mod theme;
 mod views;
 
