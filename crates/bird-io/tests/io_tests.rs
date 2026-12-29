@@ -196,17 +196,48 @@ fn too_many_pixels_is_rejected() {
 }
 
 #[test]
-fn deflate_compression_reports_unsupported() {
+fn deflate_roundtrip_preserves_16bit_pixels() {
     assert!(tiff_compression_supported(TiffCompression::None));
-    assert!(!tiff_compression_supported(TiffCompression::Deflate));
+    assert!(tiff_compression_supported(TiffCompression::Deflate));
 
+    let img = Rgb16Image::from_fn(ImageDims::new(13, 9).unwrap(), |x, y, c| {
+        u16::try_from((x * 131 + y * 977 + u32::try_from(c).unwrap() * 4099) % 65536).unwrap()
+    })
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("deflate.tif");
-    let img = Rgb16Image::filled(ImageDims::new(2, 2).unwrap(), [10, 20, 30]).unwrap();
-    assert!(matches!(
-        write_tiff_rgb16_atomic(&p, &img, None, TiffCompression::Deflate, false),
-        Err(IoError::UnsupportedCompression(_))
-    ));
+    let (sha_out, meta_ok) =
+        write_tiff_rgb16_atomic(&p, &img, None, TiffCompression::Deflate, false).unwrap();
+    assert!(meta_ok);
+    assert_eq!(sha_out.len(), 64);
+
+    let (back, _meta, sha_in) = read_tiff_rgb16(
+        &p,
+        IoLimits {
+            max_pixels: 1_000_000,
+        },
+    )
+    .unwrap();
+    assert_eq!(back, img);
+    assert_eq!(sha_in, sha_out);
+}
+
+#[test]
+fn deflate_compresses_smooth_image_smaller_than_none() {
+    let img = Rgb16Image::filled(ImageDims::new(128, 128).unwrap(), [12345, 23456, 34567]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let p_none = dir.path().join("none.tif");
+    let p_deflate = dir.path().join("deflate.tif");
+
+    write_tiff_rgb16_atomic(&p_none, &img, None, TiffCompression::None, false).unwrap();
+    write_tiff_rgb16_atomic(&p_deflate, &img, None, TiffCompression::Deflate, false).unwrap();
+
+    let none_len = std::fs::metadata(&p_none).unwrap().len();
+    let deflate_len = std::fs::metadata(&p_deflate).unwrap().len();
+    assert!(
+        deflate_len < none_len,
+        "expected deflate ({deflate_len}) < uncompressed ({none_len})"
+    );
 }
 
 #[test]

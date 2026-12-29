@@ -11,8 +11,9 @@ use lcms2::{Intent, PixelFormat, Profile, Transform};
 use sha2::{Digest, Sha256};
 use tiff::ColorType as TiffColorType;
 use tiff::decoder::{Decoder, DecodingResult, Limits as TiffLimits};
+use tiff::encoder::TiffEncoder;
 use tiff::encoder::colortype::RGB16;
-use tiff::encoder::{TiffEncoder, compression::Uncompressed};
+use tiff::encoder::compression::{Compression, Deflate, Uncompressed};
 use tiff::tags::{CompressionMethod, PhotometricInterpretation, SampleFormat, Tag};
 
 use crate::atomic::{hex_lower, write_atomic_with_hash};
@@ -104,7 +105,10 @@ pub struct ImageMetadata {
 
 /// Returns whether the given TIFF compression mode is supported by the encoder.
 pub const fn tiff_compression_supported(compression: TiffCompression) -> bool {
-    matches!(compression, TiffCompression::None)
+    matches!(
+        compression,
+        TiffCompression::None | TiffCompression::Deflate
+    )
 }
 
 /// Reads TIFF dimensions from the header without decoding pixels or hashing the file.
@@ -470,12 +474,6 @@ pub fn write_tiff_rgb16_atomic(
     compression: TiffCompression,
     overwrite: bool,
 ) -> Result<(String, bool), IoError> {
-    if !tiff_compression_supported(compression) {
-        return Err(IoError::UnsupportedCompression(
-            "Deflate TIFF encoding is not supported by the pinned tiff encoder; use TiffCompression::None".to_string(),
-        ));
-    }
-
     let srgb_icc = Profile::new_srgb()
         .icc()
         .map_err(|e| IoError::UnsupportedProfile(format!("cannot encode sRGB ICC: {e}")))?;
@@ -484,38 +482,55 @@ pub fn write_tiff_rgb16_atomic(
         let mut buf = Cursor::new(Vec::new());
         let mut encoder =
             TiffEncoder::new(&mut buf).map_err(|e| IoError::Io(io::Error::other(e.to_string())))?;
-        let mut tiff_img = encoder
-            .new_image_with_compression::<RGB16, Uncompressed>(
-                image.dims.width(),
-                image.dims.height(),
-                Uncompressed,
-            )
-            .map_err(|e| IoError::Io(io::Error::other(e.to_string())))?;
-
-        tiff_img
-            .encoder()
-            .write_tag(Tag::Unknown(34675), srgb_icc.as_slice())
-            .map_err(|e| IoError::Io(io::Error::other(e.to_string())))?;
-
-        let metadata_preserved = write_optional_metadata(&mut tiff_img, metadata);
-
-        tiff_img
-            .write_data(&image.pixels)
-            .map_err(|e| IoError::Io(io::Error::other(e.to_string())))?;
+        let metadata_preserved = match compression {
+            TiffCompression::None => {
+                write_tiff_with_compression(&mut encoder, image, metadata, &srgb_icc, Uncompressed)?
+            }
+            TiffCompression::Deflate => write_tiff_with_compression(
+                &mut encoder,
+                image,
+                metadata,
+                &srgb_icc,
+                Deflate::default(),
+            )?,
+        };
 
         writer.write_all(&buf.into_inner())?;
         Ok(metadata_preserved)
     })
 }
 
-fn write_optional_metadata<W: Write + io::Seek>(
-    tiff_img: &mut tiff::encoder::ImageEncoder<
-        '_,
-        W,
-        RGB16,
-        tiff::encoder::TiffKindStandard,
-        Uncompressed,
-    >,
+fn write_tiff_with_compression<W: Write + io::Seek, C: Compression>(
+    encoder: &mut TiffEncoder<W>,
+    image: &Rgb16Image,
+    metadata: Option<&ImageMetadata>,
+    srgb_icc: &[u8],
+    compression: C,
+) -> Result<bool, IoError> {
+    let mut tiff_img = encoder
+        .new_image_with_compression::<RGB16, C>(
+            image.dims.width(),
+            image.dims.height(),
+            compression,
+        )
+        .map_err(|e| IoError::Io(io::Error::other(e.to_string())))?;
+
+    tiff_img
+        .encoder()
+        .write_tag(Tag::Unknown(34675), srgb_icc)
+        .map_err(|e| IoError::Io(io::Error::other(e.to_string())))?;
+
+    let metadata_preserved = write_optional_metadata(&mut tiff_img, metadata);
+
+    tiff_img
+        .write_data(&image.pixels)
+        .map_err(|e| IoError::Io(io::Error::other(e.to_string())))?;
+
+    Ok(metadata_preserved)
+}
+
+fn write_optional_metadata<W: Write + io::Seek, C: Compression>(
+    tiff_img: &mut tiff::encoder::ImageEncoder<'_, W, RGB16, tiff::encoder::TiffKindStandard, C>,
     metadata: Option<&ImageMetadata>,
 ) -> bool {
     let Some(meta) = metadata else {
