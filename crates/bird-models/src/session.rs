@@ -1,8 +1,10 @@
 //! ONNX Runtime session adapter with CoreML/CPU execution-provider fallback.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use bird_core::UpscaleModel;
+use ort::environment::Environment;
 use ort::ep::coreml::{CoreML, ModelFormat};
 use ort::session::Session;
 use ort::value::Tensor;
@@ -178,12 +180,24 @@ impl ModelSession {
     }
 }
 
+static SHARED_ENV: OnceLock<Result<Environment, String>> = OnceLock::new();
+
+pub(crate) fn shared_env() -> Result<&'static Environment, ModelError> {
+    let result = SHARED_ENV.get_or_init(|| {
+        ort::init()
+            .with_name("birdproc")
+            .build()
+            .map_err(|e| e.to_string())
+    });
+    match result {
+        Ok(env) => Ok(env),
+        Err(msg) => Err(ModelError::Runtime(msg.clone())),
+    }
+}
+
 pub(crate) fn build_cpu_session(path: &Path) -> Result<Session, ModelError> {
-    let env = ort::init()
-        .with_name("birdproc")
-        .build()
-        .map_err(|e| ModelError::Runtime(e.to_string()))?;
-    Session::builder(&env)
+    let env = shared_env()?;
+    Session::builder(env)
         .map_err(|e| ModelError::Runtime(e.to_string()))?
         .commit_from_file(path)
         .map_err(|e| ModelError::Runtime(e.to_string()))
@@ -196,17 +210,14 @@ pub(crate) fn build_coreml_session(
 ) -> Result<Session, ModelError> {
     std::fs::create_dir_all(cache_dir)?;
 
-    let env = ort::init()
-        .with_name("birdproc")
-        .build()
-        .map_err(|e| ModelError::Runtime(e.to_string()))?;
+    let env = shared_env()?;
 
     let mut coreml = CoreML::default().with_model_cache_dir(cache_dir.to_string_lossy());
     if format == CoreMlFormat::MlProgram {
         coreml = coreml.with_model_format(ModelFormat::MLProgram);
     }
 
-    Session::builder(&env)
+    Session::builder(env)
         .map_err(|e| ModelError::Runtime(e.to_string()))?
         .with_execution_providers([coreml.build().error_on_failure()])
         .map_err(|e| ModelError::Runtime(e.to_string()))?
