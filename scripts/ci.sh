@@ -4,6 +4,7 @@ set -euo pipefail
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p bird-raw -p bird-dng -p bird-qa -p bird-pipeline -p bird-cli
 cargo +nightly miri test -p bird-core
 (cd verification/lean && lake build)
 # Run fast Kani harnesses in default CI; validate_policy_gates is deferred due to solver runtime

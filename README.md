@@ -42,6 +42,20 @@ Model directory resolution order: `--model-dir` > `BIRDPROC_MODEL_DIR` > `<data-
 
 For offline ONNX Runtime loading, set `ORT_DYLIB_PATH` to a local `libonnxruntime.dylib`.
 
+## Prepare Workflow (RAW CR3 → Linear DNG)
+
+`birdproc prepare` decodes full-RAW **Canon EOS R7 `.CR3`** files, applies the sensor active-area crop, normalizes to RGGB, runs the pinned `okeinla` (`bayer_v1`) Bayer denoise/demosaic model, and writes an uncompressed 16-bit linear DNG with DNG 1.4 colour tags (`ColorMatrix1/2`, `AsShotNeutral`, `CalibrationIlluminant1/2`) preserved in linear camera RGB.
+
+- **C-RAW rejection**: Canon C-RAW files are rejected with exit code `4` and an explicit error. Non-R7 cameras are rejected in v1.
+- **File naming**: Writes `<input-stem>.linear.dng` and `<input-stem>.linear.dng.birdproc.json` in `--output-dir`.
+- **Sidecar fields**: `workflow = "prepare"`, `model`, input/output SHA-256 hashes, sanitized `resolved_config`, `execution_provider`, `warnings`, `elapsed_ms`, and `ai_enhanced = true`.
+- **darktable import checklist**:
+  - Leave **raw denoise** off.
+  - Leave **RGB denoise** off.
+  - **Demosaic** is automatically absent/skipped for `LinearRaw` DNGs.
+- **Colour gate status**: **PENDING REAL R7 FIXTURES** (tracked in [docs/qa/prepare-colour-gate.md](docs/qa/prepare-colour-gate.md); run via `scripts/qa_prepare_colour.sh` and `bird-qa`).
+- **Deferred metadata**: Lens EXIF SubIFD and embedded preview SubIFD are deferred until after colour-gate sign-off.
+
 ## Presets & Finish CLI
 
 Built-in presets:
@@ -110,6 +124,6 @@ Key boundaries:
 
 ## Known Limitations
 
-- No `prepare` / RAW-to-DNG workflow yet (Plan 02).
+- Prepare colour gate is pending sign-off on real Canon EOS R7 grey-card and 24-patch colour-chart fixtures.
 - No GPUI desktop interface yet (Plan 03).
 - BSRGAN (`rescue`) is not SOTA diffusion and cannot repair missed focus.

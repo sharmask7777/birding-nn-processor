@@ -20,3 +20,10 @@ path = "fuzz_targets/finish_config.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "prepare_config"
+path = "fuzz_targets/prepare_config.rs"
+test = false
+doc = false
+bench = false
