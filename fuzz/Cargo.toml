@@ -1,0 +1,22 @@
+[package]
+name = "birdproc-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+toml = "0.8"
+bird-core = { path = "../crates/bird-core" }
+
+[[bin]]
+name = "finish_config"
+path = "fuzz_targets/finish_config.rs"
+test = false
+doc = false
+bench = false

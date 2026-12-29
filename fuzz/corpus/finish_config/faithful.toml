@@ -1,0 +1,13 @@
+mode = "faithful"
+model = "swinir_x2"
+overlap = 32
+detail_amount = 0
+detail_radius_centipx = 100
+detail_threshold = 0
+mask_strength = 0
+mask_feather_centipx = 0
+
+[output]
+format = "tiff16"
+compression = "none"
+jpeg_quality = 92

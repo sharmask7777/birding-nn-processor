@@ -1,0 +1,11 @@
+mode = "rescue"
+model = "bsrgan_x2"
+overlap = 64
+detail_amount = 20
+detail_radius_centipx = 80
+detail_threshold = 2
+
+[output]
+format = "jpeg"
+compression = "none"
+jpeg_quality = 90
