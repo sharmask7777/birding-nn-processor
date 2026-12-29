@@ -1,0 +1,22 @@
+[package]
+name = "bird-models"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+bird-core = { path = "../bird-core" }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+    "std",
+    "ndarray",
+    "coreml",
+    "download-binaries",
+    "tls-native",
+] }
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+
+[lints]
+workspace = true
