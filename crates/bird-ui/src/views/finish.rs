@@ -52,6 +52,15 @@ pub fn finish_warnings(form: &FinishForm) -> Vec<String> {
             "4x upscaling produces very large outputs and requires a small crop.".to_string(),
         );
     }
+    if form.inputs.iter().any(|p| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"))
+    }) {
+        warnings.push(
+            "lossy 8-bit JPEG source; upscaling may amplify compression artefacts".to_string(),
+        );
+    }
     warnings
 }
 

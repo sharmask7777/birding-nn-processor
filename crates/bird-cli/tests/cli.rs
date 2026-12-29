@@ -384,3 +384,33 @@ fn finish_real_inference_smoke() {
     assert!(sidecar["metadata_preserved"].is_boolean());
     assert!(sidecar["execution_provider"] == "coreml" || sidecar["execution_provider"] == "cpu");
 }
+
+#[test]
+fn finish_dry_run_jpeg_input_warns_lossy_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.jpg");
+    let output = dir.path().join("out.tif");
+    let dims = bird_core::ImageDims::new(16, 12).unwrap();
+    let img = bird_io::Rgb16Image::filled(dims, [10_000, 20_000, 30_000]).unwrap();
+    bird_io::write_jpeg_rgb8_atomic(&input, &img, None, 95, true).unwrap();
+
+    let assert = birdproc()
+        .args(["finish", "--input"])
+        .arg(&input)
+        .arg("--output")
+        .arg(&output)
+        .args(["--dry-run", "--json"])
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+    let env: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(env["succeeded"], 1);
+    assert_eq!(env["items"][0]["status"], "dry_run");
+    assert_eq!(env["items"][0]["input_dims"], serde_json::json!([16, 12]));
+    assert_eq!(env["items"][0]["output_dims"], serde_json::json!([32, 24]));
+    let warnings = env["items"][0]["warnings"].as_array().unwrap();
+    assert!(warnings.iter().any(|w| {
+        w.as_str() == Some("lossy 8-bit JPEG source; upscaling may amplify compression artefacts")
+    }));
+}

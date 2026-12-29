@@ -274,7 +274,7 @@ impl FinishForm {
     /// Compute the overall readiness status for this form.
     pub fn form_status(&self) -> FormStatus {
         if self.inputs.is_empty() {
-            return FormStatus::NeedsSetup("Select at least one input TIFF".to_string());
+            return FormStatus::NeedsSetup("Select at least one input TIFF or JPEG".to_string());
         }
         if self.inputs.len() > 1 && self.output_dir.is_none() {
             return FormStatus::NeedsSetup(

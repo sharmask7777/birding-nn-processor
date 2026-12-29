@@ -10,8 +10,8 @@ use bird_core::{
     validate_finish, validate_finish_fields,
 };
 use bird_io::{
-    IoError, IoLimits, preflight_output, read_mask, read_tiff_dims, read_tiff_rgb16,
-    resolve_output_path, tiff_compression_supported, write_jpeg_rgb8_atomic,
+    IoError, IoLimits, is_jpeg_path, preflight_output, read_finish_dims, read_finish_input,
+    read_mask, resolve_output_path, tiff_compression_supported, write_jpeg_rgb8_atomic,
     write_tiff_rgb16_atomic,
 };
 use bird_models::{ExecutionProvider, ModelSession, ModelStore, model_spec};
@@ -483,7 +483,7 @@ fn process_one(
         Err(e) => return Err(map_io_error(e)),
     };
 
-    let input_dims = read_tiff_dims(input_path).map_err(map_io_error)?;
+    let input_dims = read_finish_dims(input_path).map_err(map_io_error)?;
     let plan =
         validate_finish(cfg, policy, input_dims).map_err(|e| CliError::usage(e.to_string()))?;
 
@@ -503,6 +503,13 @@ fn process_one(
         _ => Path::new("."),
     };
     preflight_output(dest_dir, est_bytes, policy.overwrite, !dry_run).map_err(map_io_error)?;
+
+    let mut warnings = base_warnings.to_vec();
+    if is_jpeg_path(input_path) {
+        let w = "lossy 8-bit JPEG source; upscaling may amplify compression artefacts".to_string();
+        eprintln!("warning: {w}");
+        warnings.push(w);
+    }
 
     if dry_run {
         let cap_mp = (MAX_OUTPUT_PIXELS as f64) / 1_000_000.0;
@@ -529,20 +536,19 @@ fn process_one(
             tile_count: Some(tile_count),
             estimated_output_mb: Some(est_mb),
             execution_provider: Some(ep_str(requested_ep).to_string()),
-            warnings: base_warnings.to_vec(),
+            warnings,
             error: None,
             exit_code: None,
         });
     }
 
     let start = Instant::now();
-    let mut warnings = base_warnings.to_vec();
 
     let limits = IoLimits {
         max_pixels: MAX_SOURCE_PIXELS,
     };
     let (input_image, metadata, input_sha256) =
-        read_tiff_rgb16(input_path, limits).map_err(map_io_error)?;
+        read_finish_input(input_path, limits).map_err(map_io_error)?;
 
     let (mask_opt, mask_sha256) = match mask_path_opt {
         Some(mp) => {

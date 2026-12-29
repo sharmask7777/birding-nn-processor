@@ -9,8 +9,8 @@ use bird_core::{
     UpscaleModel, tile_spans, validate_finish, validate_finish_fields,
 };
 use bird_io::{
-    IoError, IoLimits, preflight_output, read_mask, read_tiff_dims, read_tiff_rgb16,
-    resolve_output_path, tiff_compression_supported, write_jpeg_rgb8_atomic,
+    IoError, IoLimits, is_jpeg_path, preflight_output, read_finish_dims, read_finish_input,
+    read_mask, resolve_output_path, tiff_compression_supported, write_jpeg_rgb8_atomic,
     write_tiff_rgb16_atomic,
 };
 use bird_models::{ExecutionProvider, ModelSession, ModelStore, model_spec};
@@ -326,7 +326,7 @@ pub fn estimate_finish(req: &FinishRequest) -> Result<JobEstimate, JobError> {
     )?;
     validate_finish_fields(&cfg, req.policy).map_err(|e| JobError::Config(e.to_string()))?;
 
-    let dims = read_tiff_dims(&req.input).map_err(map_io_error)?;
+    let dims = read_finish_dims(&req.input).map_err(map_io_error)?;
     let plan =
         validate_finish(&cfg, req.policy, dims).map_err(|e| JobError::Config(e.to_string()))?;
     let out_w = plan.output_dims.width();
@@ -406,6 +406,11 @@ pub fn run_finish(
     if let Some(n) = notice {
         warnings.push(n);
     }
+    if is_jpeg_path(&req.input) {
+        warnings.push(
+            "lossy 8-bit JPEG source; upscaling may amplify compression artefacts".to_string(),
+        );
+    }
 
     if cfg.output.format == OutputFormat::Tiff16
         && !tiff_compression_supported(cfg.output.compression)
@@ -421,7 +426,7 @@ pub fn run_finish(
         .map_err(map_io_error)?;
     let sidecar_path = sidecar_path_for(&resolved_out);
 
-    let input_dims = read_tiff_dims(&req.input).map_err(map_io_error)?;
+    let input_dims = read_finish_dims(&req.input).map_err(map_io_error)?;
     let plan = validate_finish(&cfg, req.policy, input_dims)
         .map_err(|e| JobError::Config(e.to_string()))?;
     let out_w = plan.output_dims.width();
@@ -443,7 +448,7 @@ pub fn run_finish(
         max_pixels: MAX_SOURCE_PIXELS,
     };
     let (input_image, metadata, input_sha256) =
-        read_tiff_rgb16(&req.input, limits).map_err(map_io_error)?;
+        read_finish_input(&req.input, limits).map_err(map_io_error)?;
 
     let (mask_opt, mask_sha256) = match req.mask.as_deref() {
         Some(mp) => {

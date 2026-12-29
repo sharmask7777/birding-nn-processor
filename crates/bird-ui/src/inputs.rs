@@ -10,9 +10,9 @@ pub fn has_ext(path: &Path, allowed: &[&str]) -> bool {
     allowed.iter().any(|a| ext.eq_ignore_ascii_case(a))
 }
 
-/// Returns `true` for Finish inputs (`.tif` / `.tiff`).
+/// Returns `true` for Finish inputs (`.tif` / `.tiff` / `.jpg` / `.jpeg`).
 pub fn is_finish_input(path: &Path) -> bool {
-    has_ext(path, &["tif", "tiff"])
+    has_ext(path, &["tif", "tiff", "jpg", "jpeg"])
 }
 
 /// Returns `true` for Prepare inputs (`.cr3`).
@@ -29,15 +29,15 @@ pub fn is_mask_input(path: &Path) -> bool {
 ///
 /// # Errors
 ///
-/// Returns a readable error if no files are provided or any file is not a TIFF.
+/// Returns a readable error if no files are provided or any file is not a TIFF or JPEG.
 pub fn validate_finish_inputs(paths: &[PathBuf]) -> Result<(), String> {
     if paths.is_empty() {
-        return Err("select at least one TIFF input file".to_owned());
+        return Err("select at least one TIFF or JPEG input file".to_owned());
     }
     for path in paths {
         if !is_finish_input(path) {
             return Err(format!(
-                "unsupported Finish input '{}': expected .tif or .tiff",
+                "unsupported Finish input '{}': expected .tif, .tiff, .jpg, or .jpeg",
                 path.display()
             ));
         }
@@ -80,13 +80,16 @@ pub fn validate_mask_input(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens a multi-select file dialog for Finish TIFF inputs.
+/// Opens a multi-select file dialog for Finish TIFF/JPEG inputs.
 ///
 /// Must be constructed on the macOS main thread (`AppKit` requirement).
 pub async fn pick_finish_files() -> Vec<PathBuf> {
     let dialog = rfd::AsyncFileDialog::new()
-        .set_title("Select TIFF input(s)")
-        .add_filter("TIFF images", &["tif", "tiff", "TIF", "TIFF"]);
+        .set_title("Select TIFF or JPEG input(s)")
+        .add_filter(
+            "TIFF / JPEG images",
+            &["tif", "tiff", "TIF", "TIFF", "jpg", "jpeg", "JPG", "JPEG"],
+        );
     dialog.pick_files().await.map_or_else(Vec::new, |handles| {
         handles
             .into_iter()
@@ -136,12 +139,16 @@ mod tests {
     fn finish_extension_validation() {
         assert!(is_finish_input(Path::new("bird.tif")));
         assert!(is_finish_input(Path::new("bird.TIFF")));
+        assert!(is_finish_input(Path::new("bird.jpg")));
+        assert!(is_finish_input(Path::new("bird.JPEG")));
         assert!(!is_finish_input(Path::new("bird.cr3")));
         assert!(!is_finish_input(Path::new("bird.png")));
 
         assert!(validate_finish_inputs(&[PathBuf::from("a.tif")]).is_ok());
+        assert!(validate_finish_inputs(&[PathBuf::from("a.jpg")]).is_ok());
+        assert!(validate_finish_inputs(&[PathBuf::from("a.jpeg")]).is_ok());
         assert!(validate_finish_inputs(&[]).is_err());
-        assert!(validate_finish_inputs(&[PathBuf::from("a.jpg")]).is_err());
+        assert!(validate_finish_inputs(&[PathBuf::from("a.png")]).is_err());
     }
 
     #[test]
