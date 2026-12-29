@@ -1,0 +1,14 @@
+[package]
+name = "bird-pipeline"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+bird-core = { path = "../bird-core" }
+bird-io = { path = "../bird-io" }
+thiserror = "2"
+
+[lints]
+workspace = true
