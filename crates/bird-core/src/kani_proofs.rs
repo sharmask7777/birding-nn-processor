@@ -2,7 +2,8 @@
 
 use crate::{
     CropRect, FinishConfig, ImageDims, MAX_OUTPUT_PIXELS, Mode, RunPolicy, UpscaleModel,
-    axis_spans, axis_weights, checked_weight_sum, validate_finish, validate_finish_fields,
+    axis_spans, axis_weights, checked_weight_sum, mask_alpha, validate_finish,
+    validate_finish_fields,
 };
 
 #[kani::proof]
@@ -141,4 +142,19 @@ fn crop_output_checked() {
         assert!(u64::from(validated.output_dims.height()) == u64::from(c.height) * scale);
         assert!(validated.output_dims.pixel_count() <= MAX_OUTPUT_PIXELS);
     }
+}
+
+#[kani::proof]
+fn mask_alpha_bounded() {
+    let mask: u8 = kani::any();
+    let strength: u8 = kani::any();
+    kani::assume(strength <= 100);
+
+    let prod = u32::from(mask).checked_mul(u32::from(strength));
+    assert!(prod.is_some());
+    let num = prod.unwrap().checked_add(127);
+    assert!(num.is_some());
+
+    let alpha = mask_alpha(mask, strength);
+    assert!(alpha <= strength);
 }

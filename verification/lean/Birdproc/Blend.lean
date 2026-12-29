@@ -78,4 +78,13 @@ theorem normalizedWeight_sum_eq_one {ws : List Nat}
 theorem nat_weight_bound : 9 * (512 + 1) * (512 + 1) < 2 ^ 32 := by
   decide
 
+def maskAlpha (mask strength : Nat) : Nat :=
+  (mask * strength + 127) / 255
+
+theorem maskAlpha_le_strength {mask strength : Nat} (hmask : mask ≤ 255) :
+    maskAlpha mask strength ≤ strength := by
+  unfold maskAlpha
+  have hmul : mask * strength ≤ 255 * strength := Nat.mul_le_mul_right strength hmask
+  omega
+
 end Birdproc.Blend

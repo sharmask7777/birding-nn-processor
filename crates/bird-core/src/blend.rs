@@ -98,6 +98,18 @@ pub fn checked_weight_sum(weights: &[u32]) -> Result<u32, CoreError> {
     u32::try_from(sum).map_err(|_| CoreError::ArithmeticOverflow)
 }
 
+/// Discrete mask-alpha policy/preview helper mapping `(mask, strength)` to `0..=strength`.
+///
+/// Note: 16-bit Finish uses continuous `f32` weighting bounded by `strength / 100.0`
+/// to avoid 101-level banding on smooth gradients.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn mask_alpha(mask: u8, strength: u8) -> u8 {
+    let s = strength.min(100);
+    let prod = u32::from(mask).saturating_mul(u32::from(s));
+    (prod.saturating_add(127) / 255) as u8
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

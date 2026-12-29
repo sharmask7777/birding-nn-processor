@@ -13,7 +13,7 @@ pub mod image;
 mod kani_proofs;
 pub mod model;
 
-pub use blend::{axis_weights, checked_weight_sum, tile_weight};
+pub use blend::{axis_weights, checked_weight_sum, mask_alpha, tile_weight};
 pub use cancel::CancelToken;
 pub use config::{
     DetailConfig, FINISH_SCHEMA_VERSION, FinishConfig, MaskConfig, OutputConfig, OutputFormat,

@@ -16,7 +16,7 @@
      [["Birdproc.Tiling transitive imports (legacy)", "00000000000006bb"],
       ["Birdproc.Tiling:importAllArts", "8937fcd20d12e447"],
       ["Birdproc.Blend transitive imports (legacy)", "00000000000006bb"],
-      ["Birdproc.Blend:importAllArts", "287041d86e9374e6"],
+      ["Birdproc.Blend:importAllArts", "36622bb3bf9be9e3"],
       ["Birdproc.Recipe transitive imports (legacy)", "00000000000006bb"],
       ["Birdproc.Recipe:importAllArts", "da7b2679394b24f8"]]]]],
   ["libs",
@@ -33,4 +33,4 @@
   ["Module.name: Birdproc", "2cfd33a5adb39067"],
   ["Package.id?: (some birdproc)", "7778bd60dfc8f1c9"],
   ["Module.leanArgs: #[]", "00000000000006bb"]],
- "depHash": "c28122a80e842bec"}
+ "depHash": "704fac529225f838"}
