@@ -8,6 +8,7 @@ use gpui::{
 use crate::app::{ActiveMode, BirdApp};
 use crate::theme::Theme;
 use crate::views::empty::render_empty_state;
+use crate::views::finish::render_finish_view;
 
 fn mode_tab(
     label: &'static str,
@@ -90,7 +91,10 @@ pub fn render_shell(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl IntoElemen
                 )),
         )
         // Central work area
-        .child(div().flex_1().h_full().child(render_empty_state(active)))
+        .child(div().flex_1().h_full().child(match active {
+            ActiveMode::Finish => render_finish_view(app, cx).into_any_element(),
+            ActiveMode::Prepare => render_empty_state(active).into_any_element(),
+        }))
         // Right queue panel placeholder
         .child(
             div()
