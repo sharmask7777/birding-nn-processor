@@ -73,6 +73,7 @@ enum Command {
 ///
 /// Dropping `JobService` sets the shutdown flag, cancels every active and
 /// queued [`CancelToken`], sends `Shutdown`, and joins the worker thread.
+#[derive(Debug)]
 pub struct JobService {
     cmd_tx: Sender<Command>,
     next_id: AtomicU64,

@@ -7,8 +7,10 @@ use gpui::{
 
 use crate::app::{ActiveMode, BirdApp};
 use crate::theme::Theme;
-use crate::views::empty::render_empty_state;
 use crate::views::finish::render_finish_view;
+use crate::views::prepare::render_prepare_view;
+use crate::views::provenance::render_provenance_drawer;
+use crate::views::queue::render_queue_panel;
 
 fn mode_tab(
     label: &'static str,
@@ -91,23 +93,21 @@ pub fn render_shell(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl IntoElemen
                 )),
         )
         // Central work area
-        .child(div().flex_1().h_full().child(match active {
-            ActiveMode::Finish => render_finish_view(app, cx).into_any_element(),
-            ActiveMode::Prepare => render_empty_state(active).into_any_element(),
-        }))
-        // Right queue panel placeholder
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(Theme::GAP_SM)
-                .w(Theme::QUEUE_WIDTH)
+                .flex_1()
                 .h_full()
-                .p(Theme::PANEL_PADDING)
-                .bg(Theme::BG_SURFACE)
-                .border_l(Theme::BORDER_WIDTH)
-                .border_color(Theme::BORDER_SUBTLE)
-                .child(div().text_color(Theme::TEXT_PRIMARY).child("Queue"))
-                .child(div().text_color(Theme::TEXT_MUTED).child("No jobs queued.")),
+                .child(div().flex_1().child(match active {
+                    ActiveMode::Finish => render_finish_view(app, cx).into_any_element(),
+                    ActiveMode::Prepare => render_prepare_view(app, cx).into_any_element(),
+                }))
+                .children(
+                    app.provenance_summary()
+                        .map(|_| render_provenance_drawer(app, cx)),
+                ),
         )
+        // Right queue panel
+        .child(render_queue_panel(app, cx))
 }
