@@ -35,5 +35,6 @@ fn main() {
             ..Default::default()
         };
         drop(cx.open_window(options, |_window, cx| cx.new(|_cx| BirdApp::new())));
+        cx.activate(true);
     });
 }
