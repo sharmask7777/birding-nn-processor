@@ -18,7 +18,7 @@ mod queue;
 mod theme;
 mod views;
 
-use gpui::{AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 
 use crate::app::BirdApp;
 use crate::theme::{WINDOW_HEIGHT, WINDOW_TITLE, WINDOW_WIDTH};
@@ -34,7 +34,8 @@ fn main() {
             }),
             ..Default::default()
         };
-        drop(cx.open_window(options, |_window, cx| cx.new(|_cx| BirdApp::new())));
+        cx.open_window(options, |_window, cx| cx.new(|_cx| BirdApp::new()))
+            .detach_and_log_err(cx);
         cx.activate(true);
     });
 }
