@@ -10,9 +10,9 @@ use bird_core::{
 };
 use bird_models::ExecutionProvider;
 use bird_workflow::{
-    BuiltinPreset, FinishOverrides, JobError, PresetRef, Sidecar, build_finish_sidecar,
-    derive_finish_output_path, load_recipe_from_sidecar, resolve_finish_config,
-    write_sidecar_atomic,
+    BuiltinPreset, FinishOverrides, JobError, PrepareOverrides, PrepareRequest, PresetRef, Sidecar,
+    build_finish_sidecar, derive_finish_output_path, load_recipe_from_sidecar,
+    prepare::run_prepare, resolve_finish_config, write_sidecar_atomic,
 };
 use tempfile::tempdir;
 
@@ -143,4 +143,32 @@ fn job_error_exit_codes() {
         4
     );
     assert_eq!(JobError::Cancelled.exit_code(), 5);
+}
+
+#[test]
+fn run_prepare_passes_directory_to_preflight() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("IMG_0001.CR3");
+    std::fs::write(&input, b"dummy").unwrap();
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let empty_models = dir.path().join("models");
+    std::fs::create_dir_all(&empty_models).unwrap();
+
+    let req = PrepareRequest {
+        input,
+        output_dir: out_dir,
+        preset_ref: None,
+        preset_file: None,
+        overrides: PrepareOverrides::default(),
+        policy: RunPolicy::default(),
+        execution_provider: ExecutionProvider::Cpu,
+        model_dir: Some(empty_models),
+    };
+    let cancel = bird_core::CancelToken::new();
+    let err = run_prepare(&req, &cancel, &mut |_| {}).unwrap_err();
+    assert!(
+        matches!(err, JobError::Model(_)),
+        "expected prepare to pass preflight and fail at model lookup, got: {err:?}"
+    );
 }

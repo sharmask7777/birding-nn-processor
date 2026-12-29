@@ -55,7 +55,7 @@ jobs:
 
   lean:
     name: Lean 4 Proofs
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install elan and build Lean 4 proofs
@@ -68,7 +68,7 @@ jobs:
 
   miri:
     name: Nightly Miri (bird-core)
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -83,7 +83,7 @@ jobs:
 
   kani:
     name: Kani Proofs (bird-core)
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master

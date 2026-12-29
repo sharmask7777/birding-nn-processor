@@ -142,7 +142,10 @@ pub fn preflight_output(
     };
 
     if !dir.is_dir() {
-        return Err(IoError::OutputIsDirectory);
+        return Err(IoError::Io(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("output directory is not a directory: {}", dir.display()),
+        )));
     }
 
     if !overwrite && probe_write {
