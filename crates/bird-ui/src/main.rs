@@ -7,6 +7,10 @@
 mod app;
 #[allow(dead_code)]
 mod form;
+#[allow(dead_code)]
+mod jobs;
+#[allow(dead_code)]
+mod queue;
 mod theme;
 mod views;
 
