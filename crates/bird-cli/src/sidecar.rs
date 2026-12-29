@@ -4,7 +4,9 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use bird_core::{FINISH_SCHEMA_VERSION, FinishConfig, RunPolicy};
+use bird_core::{
+    FINISH_SCHEMA_VERSION, FinishConfig, PREPARE_SCHEMA_VERSION, PrepareConfig, RunPolicy,
+};
 use bird_models::ExecutionProvider;
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
@@ -135,10 +137,71 @@ pub(crate) fn build_finish_sidecar(
     }
 }
 
+/// Sanitized provenance sidecar written beside each Prepare output DNG.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PrepareSidecar {
+    pub(crate) schema_version: u32,
+    pub(crate) workflow: String,
+    pub(crate) engine_version: String,
+    pub(crate) input_name: String,
+    pub(crate) output_name: String,
+    pub(crate) input_sha256: String,
+    pub(crate) output_sha256: String,
+    pub(crate) model: SidecarModel,
+    pub(crate) resolved_config: PrepareConfig,
+    pub(crate) policy: SidecarPolicy,
+    pub(crate) execution_provider: String,
+    pub(crate) input_dims: [u32; 2],
+    pub(crate) output_dims: [u32; 2],
+    pub(crate) ai_enhanced: bool,
+    pub(crate) warnings: Vec<String>,
+    pub(crate) elapsed_ms: u64,
+}
+
+/// Builds a sanitized [`PrepareSidecar`] for a completed Prepare run.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_prepare_sidecar(
+    input_path: &Path,
+    output_path: &Path,
+    input_sha256: String,
+    output_sha256: String,
+    model_id: &str,
+    model_sha256: String,
+    config: &PrepareConfig,
+    policy: RunPolicy,
+    actual_ep: ExecutionProvider,
+    input_dims: [u32; 2],
+    output_dims: [u32; 2],
+    warnings: Vec<String>,
+    elapsed_ms: u64,
+) -> PrepareSidecar {
+    PrepareSidecar {
+        schema_version: PREPARE_SCHEMA_VERSION,
+        workflow: "prepare".to_string(),
+        engine_version: env!("CARGO_PKG_VERSION").to_string(),
+        input_name: basename_string(input_path),
+        output_name: basename_string(output_path),
+        input_sha256,
+        output_sha256,
+        model: SidecarModel {
+            id: model_id.to_string(),
+            sha256: model_sha256,
+        },
+        resolved_config: config.clone(),
+        policy: policy.into(),
+        execution_provider: ep_str(actual_ep).to_string(),
+        input_dims,
+        output_dims,
+        ai_enhanced: true,
+        warnings,
+        elapsed_ms,
+    }
+}
+
 /// Atomically writes `sidecar` to `path` respecting `overwrite`.
-pub(crate) fn write_sidecar_atomic(
+pub(crate) fn write_sidecar_atomic<T: Serialize>(
     path: &Path,
-    sidecar: &Sidecar,
+    sidecar: &T,
     overwrite: bool,
 ) -> Result<(), CliError> {
     let bytes = serde_json::to_vec_pretty(sidecar)

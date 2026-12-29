@@ -1,0 +1,5 @@
+schema_version = 1
+raw_model = "okeinla"
+overlap = 64
+keep_orientation = true
+output = "linear-dng"

@@ -194,6 +194,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bird-dng"
+version = "0.1.0"
+dependencies = [
+ "bird-core",
+ "bird-raw",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "bird-io"
 version = "0.1.0"
 dependencies = [
@@ -211,6 +222,7 @@ name = "bird-models"
 version = "0.1.0"
 dependencies = [
  "bird-core",
+ "bird-raw",
  "ort",
  "sha2",
  "tempfile",
@@ -222,8 +234,21 @@ name = "bird-pipeline"
 version = "0.1.0"
 dependencies = [
  "bird-core",
+ "bird-dng",
  "bird-io",
+ "bird-models",
+ "bird-raw",
  "thiserror",
+]
+
+[[package]]
+name = "bird-qa"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "tiff",
 ]
 
 [[package]]

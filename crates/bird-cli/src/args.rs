@@ -24,6 +24,8 @@ pub(crate) enum Command {
     Doctor(DoctorArgs),
     /// Upscale and finish exported 16-bit sRGB TIFF images.
     Finish(FinishArgs),
+    /// Prepare Canon EOS R7 CR3 RAW files into linear DNGs using `okeinla`.
+    Prepare(PrepareArgs),
 }
 
 #[derive(Debug, Args)]
@@ -187,6 +189,47 @@ pub(crate) struct FinishArgs {
     /// Override the Birdproc model store directory.
     #[arg(long)]
     pub(crate) model_dir: Option<PathBuf>,
+    /// Emit a single JSON object to stdout; progress and warnings go to stderr.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)]
+pub(crate) struct PrepareArgs {
+    /// Input Canon EOS R7 full-RAW CR3 file(s). Repeatable for batch processing.
+    #[arg(long, required = true)]
+    pub(crate) input: Vec<PathBuf>,
+    /// Output directory where `<stem>.linear.dng` and sidecars are written.
+    #[arg(long)]
+    pub(crate) output_dir: PathBuf,
+    /// Built-in or user Prepare preset name (default: r7-natural).
+    #[arg(long)]
+    pub(crate) preset: Option<String>,
+    /// Load complete Prepare recipe from a TOML preset file.
+    #[arg(long, conflicts_with = "from_sidecar")]
+    pub(crate) preset_file: Option<PathBuf>,
+    /// Replay sanitized Prepare recipe from a previous `.birdproc.json` sidecar.
+    #[arg(long, conflicts_with = "preset_file")]
+    pub(crate) from_sidecar: Option<PathBuf>,
+    /// Override tile overlap in sensor pixels (multiple of 16, 16..=512).
+    #[arg(long)]
+    pub(crate) overlap: Option<u32>,
+    /// Allow overwriting existing output files.
+    #[arg(long)]
+    pub(crate) overwrite: bool,
+    /// Skip inputs whose derived output file already exists.
+    #[arg(long)]
+    pub(crate) skip_existing: bool,
+    /// Validate and print planned work without loading a model or writing files.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Override the Birdproc model store directory.
+    #[arg(long)]
+    pub(crate) model_dir: Option<PathBuf>,
+    /// Execution provider selection.
+    #[arg(long, default_value = "auto")]
+    pub(crate) ep: EpArg,
     /// Emit a single JSON object to stdout; progress and warnings go to stderr.
     #[arg(long)]
     pub(crate) json: bool,

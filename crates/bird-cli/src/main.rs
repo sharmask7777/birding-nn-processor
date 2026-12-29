@@ -13,6 +13,7 @@ mod exit;
 mod finish_cmd;
 mod models_cmd;
 mod paths;
+mod prepare_cmd;
 mod presets_cmd;
 mod recipe;
 mod sidecar;
@@ -31,6 +32,7 @@ fn dispatch() -> Result<(), CliError> {
         Command::Presets(args) => presets_cmd::run(args),
         Command::Doctor(args) => doctor_cmd::run(args),
         Command::Finish(args) => finish_cmd::run(args),
+        Command::Prepare(args) => prepare_cmd::run(args),
     }
 }
 

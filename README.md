@@ -58,6 +58,10 @@ birdproc models verify [--workflow finish|prepare | --model <ID>] [--model-dir <
 birdproc presets list [--workflow finish|prepare] [--json]
 birdproc presets show <NAME> [--workflow finish|prepare] [--json]
 birdproc doctor [--model-dir <DIR>] [--json]
+birdproc prepare --input <CR3>... --output-dir <DIR>
+                 [--preset r7-natural|<USER_PRESET>] [--preset-file <TOML>] [--from-sidecar <JSON>]
+                 [--overlap <N>] [--overwrite] [--skip-existing] [--dry-run]
+                 [--model-dir <DIR>] [--ep auto|coreml|cpu] [--json]
 birdproc finish --input <TIFF>... [--output <TIFF|JPG> | --output-dir <DIR>]
                 [--preset faithful|rescue|<USER_PRESET>]
                 [--preset-file <TOML>] [--from-sidecar <JSON>] [--model <ID>] [--overlap <N>]
