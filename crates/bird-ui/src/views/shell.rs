@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::app::{ActiveMode, BirdApp};
 use crate::theme::Theme;
-use crate::views::controls::{action_button, badge, option_chip};
+use crate::views::controls::{action_button, badge, help_note, option_chip};
 use crate::views::finish::render_finish_view;
 use crate::views::prepare::render_prepare_view;
 use crate::views::provenance::render_provenance_drawer;
@@ -74,6 +74,7 @@ fn mode_tab(
 pub fn render_shell(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl IntoElement {
     let active = app.mode();
     let ep = app.execution_provider();
+    let show_help = app.show_help();
     let missing = app.missing_models_count();
     let model_label = format!(
         "{}/{} models",
@@ -125,6 +126,21 @@ pub fn render_shell(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl IntoElemen
                                         .text_xs()
                                         .text_color(Theme::TEXT_MUTED)
                                         .child("darktable companion"),
+                                )
+                                .child(
+                                    div().pt(px(4.0)).child(option_chip(
+                                        "toggle-show-help",
+                                        if show_help {
+                                            "Hide guide"
+                                        } else {
+                                            "Show guide"
+                                        },
+                                        show_help,
+                                        cx.listener(|app, _e, _w, cx| {
+                                            app.toggle_help();
+                                            cx.notify();
+                                        }),
+                                    )),
                                 ),
                         )
                         .child(mode_tab(
@@ -134,13 +150,19 @@ pub fn render_shell(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl IntoElemen
                             active,
                             cx,
                         ))
+                        .children(show_help.then(|| {
+                            help_note("Denoise Canon EOS R7 raw CR3 files into linear DNG before darktable editing.")
+                        }))
                         .child(mode_tab(
                             ActiveMode::Finish.label(),
                             "TIFF / JPG → upscale",
                             ActiveMode::Finish,
                             active,
                             cx,
-                        )),
+                        ))
+                        .children(show_help.then(|| {
+                            help_note("Upscale and refine finished sRGB TIFF/JPEG exports from darktable.")
+                        })),
                 )
                 // Footer: execution provider & models status
                 .child(
@@ -192,6 +214,9 @@ pub fn render_shell(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl IntoElemen
                                     }),
                                 )),
                         )
+                        .children(show_help.then(|| {
+                            help_note("Auto picks CoreML on Apple Silicon and falls back to CPU. CoreML uses Neural Engine/GPU for speed. CPU is slowest but deterministic.")
+                        }))
                         .child(
                             div()
                                 .flex()

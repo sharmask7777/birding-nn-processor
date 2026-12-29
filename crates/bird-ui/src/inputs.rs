@@ -123,6 +123,17 @@ pub async fn pick_mask_file() -> Option<PathBuf> {
     dialog.pick_file().await.map(|h| h.path().to_path_buf())
 }
 
+/// Opens a save dialog for exporting an auto-generated center mask PNG preview.
+///
+/// Must be constructed on the macOS main thread (`AppKit` requirement).
+pub async fn pick_save_mask_path() -> Option<PathBuf> {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Save auto center mask preview")
+        .add_filter("PNG image", &["png", "PNG"])
+        .set_file_name("auto_center_mask.png");
+    dialog.save_file().await.map(|h| h.path().to_path_buf())
+}
+
 /// Opens a folder picker dialog for output directories.
 ///
 /// Must be constructed on the macOS main thread (`AppKit` requirement).

@@ -26,6 +26,16 @@ pub fn card_title(title: &'static str) -> impl IntoElement {
         .child(title)
 }
 
+/// Render a compact muted educational guide note beneath a control.
+pub fn help_note(text: &str) -> impl IntoElement {
+    div()
+        .text_xs()
+        .text_color(Theme::TEXT_MUTED)
+        .pt(px(1.0))
+        .pb(px(2.0))
+        .child(text.to_owned())
+}
+
 /// Render a compact status pill badge.
 pub fn badge(label: impl Into<gpui::SharedString>, fg: Rgba, bg: Rgba) -> impl IntoElement {
     div()

@@ -12,6 +12,137 @@ use bird_workflow::derive_finish_output_path;
 
 use super::{FieldError, FormStatus};
 
+/// Visual crop preset for the Finish workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CropPreset {
+    /// Use the full frame with no crop.
+    #[default]
+    Full,
+    /// Centered crop covering 75% of input width and height.
+    Center75,
+    /// Centered crop covering 50% of input width and height.
+    Center50,
+    /// Centered crop covering 25% of input width and height.
+    Center25,
+}
+
+/// How subject masking is applied to Finish detail sharpening.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MaskMode {
+    /// Apply sharpening uniformly across the whole image.
+    #[default]
+    WholeImage,
+    /// Generate a feathered radial center mask automatically (no external file).
+    AutoCenter,
+    /// Load an external PNG or TIFF grayscale mask file.
+    External,
+}
+
+/// Compute a centered [`CropRect`] for `preset` clamped to valid non-zero bounds within `dims`.
+///
+/// Returns `None` for [`CropPreset::Full`] or zero-sized dimensions.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn apply_crop_preset(dims: (u32, u32), preset: CropPreset) -> Option<CropRect> {
+    let (img_w, img_h) = dims;
+    if img_w == 0 || img_h == 0 {
+        return None;
+    }
+    let pct: u64 = match preset {
+        CropPreset::Full => return None,
+        CropPreset::Center75 => 75,
+        CropPreset::Center50 => 50,
+        CropPreset::Center25 => 25,
+    };
+    let width = ((u64::from(img_w) * pct + 50) / 100).clamp(1, u64::from(img_w)) as u32;
+    let height = ((u64::from(img_h) * pct + 50) / 100).clamp(1, u64::from(img_h)) as u32;
+    let x = (img_w - width) / 2;
+    let y = (img_h - height) / 2;
+    Some(CropRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// Clamp a [`CropRect`] so its bounds are non-zero and fit completely inside `dims`.
+#[must_use]
+pub fn clamp_crop_to_dims(crop: CropRect, dims: (u32, u32)) -> Option<CropRect> {
+    let (img_w, img_h) = dims;
+    if img_w == 0 || img_h == 0 {
+        return None;
+    }
+    let x = crop.x.min(img_w - 1);
+    let y = crop.y.min(img_h - 1);
+    let width = crop.width.clamp(1, img_w - x);
+    let height = crop.height.clamp(1, img_h - y);
+    Some(CropRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// Parse an optional `"x,y,w,h"` crop string without producing validation errors.
+#[must_use]
+pub fn parse_crop_rect_opt(text: &str) -> Option<CropRect> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = trimmed.split(',').map(|p| p.trim().parse::<u32>().ok());
+    let x = parts.next()??;
+    let y = parts.next()??;
+    let width = parts.next()??;
+    let height = parts.next()??;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(CropRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+/// Serialize a [`CropRect`] to the `"x,y,w,h"` string expected by [`FinishForm::crop_text`].
+#[must_use]
+pub fn format_crop_rect(crop: CropRect) -> String {
+    format!("{},{},{},{}", crop.x, crop.y, crop.width, crop.height)
+}
+
+/// Choose a sensible pixel step size for crop steppers based on image dimensions.
+#[must_use]
+pub fn crop_step_for(dims: (u32, u32)) -> i32 {
+    let max_edge = dims.0.max(dims.1);
+    if max_edge >= 2000 {
+        100
+    } else if max_edge >= 500 {
+        50
+    } else if max_edge >= 100 {
+        10
+    } else {
+        1
+    }
+}
+
+/// Format the live `Crop: W×H → Output: OW×OH (X.X MP)` readout for the Finish view.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn crop_output_summary(dims: Option<(u32, u32)>, crop: Option<CropRect>, scale: u32) -> String {
+    let effective = crop.map(|c| (c.width, c.height)).or(dims);
+    let Some((cw, ch)) = effective else {
+        return "Choose an input image to see crop & output size".to_string();
+    };
+    let ow = u64::from(cw) * u64::from(scale);
+    let oh = u64::from(ch) * u64::from(scale);
+    let mp = (ow.saturating_mul(oh)) as f64 / 1_000_000.0;
+    format!("Crop: {cw}×{ch} → Output: {ow}×{oh} ({mp:.1} MP)")
+}
+
 /// Editable state for the Finish workflow form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -38,6 +169,12 @@ pub struct FinishForm {
     pub detail_threshold_text: String,
     /// Optional crop rectangle as `x,y,w,h` (raw text).
     pub crop_text: String,
+    /// Active subject masking mode.
+    pub mask_mode: MaskMode,
+    /// Inner full-sharpen radius percentage (`0..=100`) for [`MaskMode::AutoCenter`].
+    pub auto_mask_radius_pct: u32,
+    /// Cosine feather transition percentage (`0..=100`) for [`MaskMode::AutoCenter`].
+    pub auto_mask_feather_pct: u32,
     /// Optional foreground/subject mask path.
     pub mask_path: Option<PathBuf>,
     /// Mask strength `0..=100` (raw text).
@@ -77,6 +214,9 @@ impl Default for FinishForm {
             detail_radius_text: format_centipx(cfg.detail.radius_centipx),
             detail_threshold_text: cfg.detail.threshold.to_string(),
             crop_text: String::new(),
+            mask_mode: MaskMode::WholeImage,
+            auto_mask_radius_pct: 50,
+            auto_mask_feather_pct: 25,
             mask_path: None,
             mask_strength_text: "100".to_string(),
             mask_feather_text: "0.00".to_string(),
@@ -165,7 +305,22 @@ impl FinishForm {
             parse_u8_field(&self.detail_threshold_text, "detail_threshold", &mut errors);
         let crop = parse_crop_field(&self.crop_text, &mut errors);
 
-        let mask = if self.mask_path.is_some() {
+        let use_mask = self.mask_mode == MaskMode::AutoCenter || self.mask_path.is_some();
+        if self.mask_mode == MaskMode::AutoCenter {
+            if self.auto_mask_radius_pct > 100 {
+                errors.push(FieldError::new(
+                    "auto_mask_radius",
+                    "auto mask radius must be between 0% and 100%",
+                ));
+            }
+            if self.auto_mask_feather_pct > 100 {
+                errors.push(FieldError::new(
+                    "auto_mask_feather",
+                    "auto mask feather must be between 0% and 100%",
+                ));
+            }
+        }
+        let mask = if use_mask {
             let strength = parse_u8_field(&self.mask_strength_text, "mask_strength", &mut errors);
             let feather = parse_centipx_field(
                 &self.mask_feather_text,
@@ -534,5 +689,92 @@ mod tests {
         assert!(!f.allow_generative);
         assert!(!f.allow_4x);
         assert!(!f.overwrite);
+    }
+
+    #[test]
+    fn crop_presets_center_and_clamp_within_dims() {
+        let dims = (6000, 4000);
+        assert!(apply_crop_preset(dims, CropPreset::Full).is_none());
+
+        let c75 = apply_crop_preset(dims, CropPreset::Center75).unwrap();
+        assert_eq!(c75.width, 4500);
+        assert_eq!(c75.height, 3000);
+        assert_eq!(c75.x, 750);
+        assert_eq!(c75.y, 500);
+
+        let c50 = apply_crop_preset(dims, CropPreset::Center50).unwrap();
+        assert_eq!(c50.width, 3000);
+        assert_eq!(c50.height, 2000);
+        assert_eq!(c50.x, 1500);
+        assert_eq!(c50.y, 1000);
+
+        let c25 = apply_crop_preset(dims, CropPreset::Center25).unwrap();
+        assert_eq!(c25.width, 1500);
+        assert_eq!(c25.height, 1000);
+        assert_eq!(c25.x, 2250);
+        assert_eq!(c25.y, 1500);
+
+        let tiny = apply_crop_preset((1, 1), CropPreset::Center25).unwrap();
+        assert_eq!(
+            tiny,
+            CropRect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1
+            }
+        );
+        assert!(apply_crop_preset((0, 100), CropPreset::Center50).is_none());
+    }
+
+    #[test]
+    fn crop_clamp_and_summary_format_correctly() {
+        let clamped = clamp_crop_to_dims(
+            CropRect {
+                x: 90,
+                y: 95,
+                width: 50,
+                height: 50,
+            },
+            (100, 100),
+        )
+        .unwrap();
+        assert_eq!(
+            clamped,
+            CropRect {
+                x: 90,
+                y: 95,
+                width: 10,
+                height: 5
+            }
+        );
+
+        let summary_2x = crop_output_summary(
+            Some((6000, 4000)),
+            Some(CropRect {
+                x: 1500,
+                y: 1000,
+                width: 3000,
+                height: 2000,
+            }),
+            2,
+        );
+        assert_eq!(summary_2x, "Crop: 3000×2000 → Output: 6000×4000 (24.0 MP)");
+
+        let summary_4x = crop_output_summary(Some((1000, 1000)), None, 4);
+        assert_eq!(summary_4x, "Crop: 1000×1000 → Output: 4000×4000 (16.0 MP)");
+    }
+
+    #[test]
+    fn auto_center_mask_mode_validates_strength_and_percentages() {
+        let mut f = FinishForm::default();
+        f.mask_mode = MaskMode::AutoCenter;
+        f.mask_strength_text = "85".into();
+        let (cfg, _) = f.validate_fields().unwrap();
+        assert_eq!(cfg.mask.unwrap().strength, 85);
+
+        f.auto_mask_radius_pct = 105;
+        let errs = f.validate_fields().unwrap_err();
+        assert!(errs.iter().any(|e| e.field == "auto_mask_radius"));
     }
 }

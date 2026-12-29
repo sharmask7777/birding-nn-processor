@@ -552,6 +552,11 @@ fn linear_u16_to_srgb_u8(v: u16) -> u8 {
     (srgb.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+#[allow(clippy::cast_possible_truncation)]
+fn u16_to_u8_rounded(v: u16) -> u8 {
+    ((u32::from(v) + 128) / 257) as u8
+}
+
 fn decode_tiff_rgba8(path: &Path) -> Result<RgbaImage, String> {
     let (img, _meta) = read_tiff_rgb16_unhashed(
         path,
@@ -567,9 +572,9 @@ fn decode_tiff_rgba8(path: &Path) -> Result<RgbaImage, String> {
         .map_err(|_| "TIFF preview dimensions overflow".to_owned())?;
     let mut rgba = Vec::with_capacity(pixel_count.saturating_mul(4));
     for px in img.pixels.as_chunks::<3>().0 {
-        let red = (px[0] >> 8) as u8;
-        let green = (px[1] >> 8) as u8;
-        let blue = (px[2] >> 8) as u8;
+        let red = u16_to_u8_rounded(px[0]);
+        let green = u16_to_u8_rounded(px[1]);
+        let blue = u16_to_u8_rounded(px[2]);
         rgba.extend_from_slice(&[red, green, blue, 255]);
     }
     RgbaImage::from_raw(width, height, rgba)
@@ -815,5 +820,17 @@ mod tests {
         assert_eq!(&preview.bgra[0..4], &[0, 0, 255, 255]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn u16_to_u8_rounded_matches_nearest_8bit_value() {
+        assert_eq!(u16_to_u8_rounded(0), 0);
+        assert_eq!(u16_to_u8_rounded(128), 0);
+        assert_eq!(u16_to_u8_rounded(129), 1);
+        assert_eq!(u16_to_u8_rounded(257), 1);
+        assert_eq!(u16_to_u8_rounded(32_768), 128);
+        assert_eq!(u16_to_u8_rounded(65_406), 254);
+        assert_eq!(u16_to_u8_rounded(65_407), 255);
+        assert_eq!(u16_to_u8_rounded(65_535), 255);
     }
 }

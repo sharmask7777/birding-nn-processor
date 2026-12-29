@@ -4,15 +4,19 @@ use std::path::PathBuf;
 
 use bird_core::{Mode, OutputFormat, TiffCompression, UpscaleModel};
 use bird_workflow::{FinishOverrides, FinishRequest, JobRequest, derive_finish_output_path};
-use gpui::{Context, FontWeight, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    Context, FontWeight, IntoElement, ObjectFit, ParentElement, Styled, StyledImage, div, img, px,
+};
 
 use crate::app::{BirdApp, PreviewLayout};
-use crate::form::finish_form::FinishForm;
+use crate::form::finish_form::{
+    CropPreset, FinishForm, MaskMode, crop_output_summary, crop_step_for, parse_crop_rect_opt,
+};
 use crate::form::{FieldError, FormStatus};
 use crate::theme::Theme;
 use crate::views::controls::{
-    action_button, card_title, checkbox_row, field_row, option_chip, preview_card, section_header,
-    status_banner, stepper_row, warning_banner,
+    action_button, card_title, checkbox_row, field_row, help_note, option_chip, preview_card,
+    section_header, status_banner, stepper_row, warning_banner,
 };
 
 /// Darktable export guidance shown when no input TIFF is selected.
@@ -138,6 +142,14 @@ pub fn build_finish_requests(form: &FinishForm) -> Result<Vec<JobRequest>, Vec<F
             )]);
         };
 
+        let (mask_feather, mask_path) = match form.mask_mode {
+            MaskMode::AutoCenter => (Some(0), None),
+            MaskMode::WholeImage | MaskMode::External => (
+                config.mask.map(|m| m.feather_centipx),
+                form.mask_path.clone(),
+            ),
+        };
+
         let overrides = FinishOverrides {
             mode: Some(config.mode),
             model: Some(config.upscale_model),
@@ -147,7 +159,7 @@ pub fn build_finish_requests(form: &FinishForm) -> Result<Vec<JobRequest>, Vec<F
             detail_threshold: Some(config.detail.threshold),
             crop: config.crop,
             mask_strength: config.mask.map(|m| m.strength),
-            mask_feather: config.mask.map(|m| m.feather_centipx),
+            mask_feather,
             format: Some(config.output.format),
             compression: Some(config.output.compression),
             jpeg_quality: config.output.jpeg_quality,
@@ -160,7 +172,7 @@ pub fn build_finish_requests(form: &FinishForm) -> Result<Vec<JobRequest>, Vec<F
             preset_ref: None,
             preset_file: None,
             overrides,
-            mask: form.mask_path.clone(),
+            mask: mask_path,
             policy,
             execution_provider: form.ep,
             model_dir: None,
@@ -198,9 +210,15 @@ fn derived_output_display(form: &FinishForm) -> String {
 pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl IntoElement {
     let form = app.finish_form();
     let status = app.finish_status();
+    let show_help = app.show_help();
     let warnings = finish_warnings(form);
     let can_run = matches!(status, FormStatus::Valid) && !app.submit_in_flight();
     let disabled_reason = run_disabled_reason(status, app.submit_in_flight());
+    let dims = app.finish_input_dims();
+    let active_crop = parse_crop_rect_opt(&form.crop_text);
+    let crop_step = dims.map_or(50, crop_step_for);
+    let crop_summary = crop_output_summary(dims, active_crop, form.model.scale());
+    let selected_preset = app.crop_preset();
 
     let inputs_summary = if form.inputs.is_empty() {
         "No input file selected".to_string()
@@ -300,12 +318,18 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                     inputs_summary,
                     field_error_for(status, "inputs"),
                 ))
+                .children(show_help.then(|| {
+                    help_note("Pick 16-bit sRGB TIFF or JPEG exports from darktable (no alpha, baked orientation). TIFF-16 keeps full precision; JPEG is lossy 8-bit.")
+                }))
                 .child(field_row(
                     "Output",
                     derived_output_display(form),
                     field_error_for(status, "output")
                         .or_else(|| field_error_for(status, "output_dir")),
-                )),
+                ))
+                .children(show_help.then(|| {
+                    help_note("Auto-named alongside your input or inside the chosen folder. Never overwrites existing files unless enabled below.")
+                })),
         )
         // Model & Output card
         .child(
@@ -353,6 +377,9 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                             }),
                         )),
                 )
+                .children(show_help.then(|| {
+                    help_note("Faithful preserves real feather texture strictly. Rescue allows generative detail reconstruction (BSRGAN) for soft or heavily cropped shots.")
+                }))
                 .child(
                     div()
                         .flex()
@@ -405,6 +432,9 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                             }),
                         )),
                 )
+                .children(show_help.then(|| {
+                    help_note("RealPLKSR is faithful; BSRGAN is generative. 2x gives 4× total pixels (recommended). 4x gives 16× total pixels—use a crop first to limit RAM and disk use.")
+                }))
                 .child(
                     div()
                         .flex()
@@ -464,7 +494,10 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                                 cx.notify();
                             }),
                         )),
-                ),
+                )
+                .children(show_help.then(|| {
+                    help_note("Format: TIFF-16 keeps 16-bit depth for further grading in darktable; JPEG writes small 8-bit files for sharing. Compression: None is fastest/largest; Deflate is lossless ZIP for TIFF-16 only.")
+                })),
         )
         // Interactive Parameters card
         .child(
@@ -492,6 +525,9 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                         cx.notify();
                     }),
                 ))
+                .children(show_help.then(|| {
+                    help_note("Pixel overlap blended between inference tiles. Higher values reduce tile seams at a modest speed cost.")
+                }))
                 .child(stepper_row(
                     "detail-amount",
                     "Detail amount",
@@ -506,6 +542,9 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                         cx.notify();
                     }),
                 ))
+                .children(show_help.then(|| {
+                    help_note("Strength of subtle post-upscale micro-contrast/sharpening (0 disables sharpening completely).")
+                }))
                 .child(stepper_row(
                     "detail-radius",
                     "Detail radius (px)",
@@ -520,6 +559,9 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                         cx.notify();
                     }),
                 ))
+                .children(show_help.then(|| {
+                    help_note("Edge width for sharpening. Lower (0.5–0.8 px) targets fine feather barbs; higher enhances broader transitions.")
+                }))
                 .child(stepper_row(
                     "detail-threshold",
                     "Detail threshold",
@@ -534,6 +576,22 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                         cx.notify();
                     }),
                 ))
+                .children(show_help.then(|| {
+                    help_note("Ignores tiny brightness changes below this threshold so sensor grain and smooth sky stay clean.")
+                })),
+        )
+        // Subject Mask card
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .p(px(12.0))
+                .rounded(Theme::RADIUS_MD)
+                .border(Theme::BORDER_WIDTH)
+                .border_color(Theme::BORDER_SUBTLE)
+                .bg(Theme::BG_CARD)
+                .child(card_title("Subject Mask"))
                 .child(
                     div()
                         .flex()
@@ -541,42 +599,134 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                         .flex_wrap()
                         .gap(Theme::GAP_SM)
                         .items_center()
-                        .pt(px(4.0))
-                        .child(action_button(
-                            "btn-finish-pick-mask",
-                            "Choose Mask...",
-                            true,
-                            false,
-                            cx.listener(|_app, _e, _w, cx| {
-                                BirdApp::choose_mask_file(cx);
+                        .child(option_chip(
+                            "mask-mode-whole",
+                            "Whole image",
+                            form.mask_mode == MaskMode::WholeImage,
+                            cx.listener(|app, _e, _w, cx| {
+                                app.set_mask_mode(MaskMode::WholeImage);
+                                cx.notify();
                             }),
                         ))
-                        .children(form.mask_path.is_some().then(|| {
-                            action_button(
-                                "btn-finish-clear-mask",
-                                "Clear Mask",
-                                true,
-                                false,
-                                cx.listener(|app, _e, _w, cx| {
-                                    app.clear_mask();
-                                    cx.notify();
-                                }),
-                            )
-                        }))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(Theme::TEXT_MUTED)
-                                .child(format!("{mask_summary}{mask_inactive_note}")),
-                        ),
+                        .child(option_chip(
+                            "mask-mode-auto",
+                            "Auto center",
+                            form.mask_mode == MaskMode::AutoCenter,
+                            cx.listener(|app, _e, _w, cx| {
+                                app.set_mask_mode(MaskMode::AutoCenter);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(option_chip(
+                            "mask-mode-external",
+                            "External file",
+                            form.mask_mode == MaskMode::External,
+                            cx.listener(|app, _e, _w, cx| {
+                                app.set_mask_mode(MaskMode::External);
+                                cx.notify();
+                            }),
+                        )),
                 )
-                .children(form.mask_path.is_some().then(|| {
+                .children(show_help.then(|| {
+                    help_note("Mask legend: white = sharpen, black = protect sky/bokeh, gray = smooth blend.")
+                }))
+                .children((form.mask_mode == MaskMode::WholeImage).then(|| {
+                    div()
+                        .text_xs()
+                        .text_color(Theme::TEXT_MUTED)
+                        .child(format!(
+                            "Detail sharpening applies uniformly across the whole photo{mask_inactive_note}."
+                        ))
+                }))
+                .children((form.mask_mode == MaskMode::AutoCenter).then(|| {
+                    let preview_opt = app.auto_mask_preview().cloned();
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
+                        .pt(px(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(Theme::GAP_SM)
+                                .children(preview_opt.map(|mask_img| {
+                                    div()
+                                        .w(px(140.0))
+                                        .h(px(94.0))
+                                        .rounded(Theme::RADIUS_SM)
+                                        .border(Theme::BORDER_WIDTH)
+                                        .border_color(Theme::BORDER_SUBTLE)
+                                        .bg(Theme::BG_CANVAS)
+                                        .overflow_hidden()
+                                        .child(
+                                            img(mask_img)
+                                                .size_full()
+                                                .object_fit(ObjectFit::Contain),
+                                        )
+                                }))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(Theme::TEXT_MUTED)
+                                                .child(format!(
+                                                    "Built-in feathered radial center mask (no Photoshop needed){mask_inactive_note}"
+                                                )),
+                                        )
+                                        .child(div().flex().flex_row().child(action_button(
+                                            "btn-save-auto-mask",
+                                            "Save mask preview...",
+                                            true,
+                                            false,
+                                            cx.listener(|_app, _e, _w, cx| {
+                                                BirdApp::save_auto_mask_preview(cx);
+                                            }),
+                                        ))),
+                                ),
+                        )
                         .child(stepper_row(
-                            "mask-strength",
+                            "auto-mask-radius",
+                            "Center radius (%)",
+                            format!("{}%", form.auto_mask_radius_pct),
+                            field_error_for(status, "auto_mask_radius"),
+                            cx.listener(|app, _e, _w, cx| {
+                                app.step_auto_mask_radius(-5);
+                                cx.notify();
+                            }),
+                            cx.listener(|app, _e, _w, cx| {
+                                app.step_auto_mask_radius(5);
+                                cx.notify();
+                            }),
+                        ))
+                        .children(show_help.then(|| {
+                            help_note("Size of the pure white (100% sharpen) center zone relative to half the image/crop edge.")
+                        }))
+                        .child(stepper_row(
+                            "auto-mask-feather",
+                            "Edge feather (%)",
+                            format!("{}%", form.auto_mask_feather_pct),
+                            field_error_for(status, "auto_mask_feather"),
+                            cx.listener(|app, _e, _w, cx| {
+                                app.step_auto_mask_feather(-5);
+                                cx.notify();
+                            }),
+                            cx.listener(|app, _e, _w, cx| {
+                                app.step_auto_mask_feather(5);
+                                cx.notify();
+                            }),
+                        ))
+                        .children(show_help.then(|| {
+                            help_note("Width of the smooth gray cosine blend from the white center out to the black background.")
+                        }))
+                        .child(stepper_row(
+                            "auto-mask-strength",
                             "Mask strength",
                             format!("{}%", form.mask_strength_text),
                             field_error_for(status, "mask_strength"),
@@ -589,52 +739,244 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                                 cx.notify();
                             }),
                         ))
-                        .child(stepper_row(
-                            "mask-feather",
-                            "Mask feather (px)",
-                            format!("{} px", form.mask_feather_text),
-                            field_error_for(status, "mask_feather"),
-                            cx.listener(|app, _e, _w, cx| {
-                                app.step_mask_feather(-100);
-                                cx.notify();
-                            }),
-                            cx.listener(|app, _e, _w, cx| {
-                                app.step_mask_feather(100);
-                                cx.notify();
-                            }),
-                        ))
+                        .children(show_help.then(|| {
+                            help_note("Maximum sharpening applied in white regions (100% = full Detail amount).")
+                        }))
+                }))
+                .children((form.mask_mode == MaskMode::External).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .pt(px(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap(Theme::GAP_SM)
+                                .items_center()
+                                .child(action_button(
+                                    "btn-finish-pick-mask",
+                                    "Choose Mask...",
+                                    true,
+                                    false,
+                                    cx.listener(|_app, _e, _w, cx| {
+                                        BirdApp::choose_mask_file(cx);
+                                    }),
+                                ))
+                                .children(form.mask_path.is_some().then(|| {
+                                    action_button(
+                                        "btn-finish-clear-mask",
+                                        "Clear Mask",
+                                        true,
+                                        false,
+                                        cx.listener(|app, _e, _w, cx| {
+                                            app.clear_mask();
+                                            cx.notify();
+                                        }),
+                                    )
+                                }))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(Theme::TEXT_MUTED)
+                                        .child(format!("{mask_summary}{mask_inactive_note}")),
+                                ),
+                        )
+                        .children(show_help.then(|| {
+                            help_note("Load a custom PNG or TIFF grayscale mask (white = sharpen, black = protect sky/bokeh, gray = smooth blend).")
+                        }))
+                        .children(form.mask_path.is_some().then(|| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0))
+                                .child(stepper_row(
+                                    "mask-strength",
+                                    "Mask strength",
+                                    format!("{}%", form.mask_strength_text),
+                                    field_error_for(status, "mask_strength"),
+                                    cx.listener(|app, _e, _w, cx| {
+                                        app.step_mask_strength(-5);
+                                        cx.notify();
+                                    }),
+                                    cx.listener(|app, _e, _w, cx| {
+                                        app.step_mask_strength(5);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .children(show_help.then(|| {
+                                    help_note("Scales the mask's maximum sharpening effect (100% = full Detail amount in white areas).")
+                                }))
+                                .child(stepper_row(
+                                    "mask-feather",
+                                    "Mask feather (px)",
+                                    format!("{} px", form.mask_feather_text),
+                                    field_error_for(status, "mask_feather"),
+                                    cx.listener(|app, _e, _w, cx| {
+                                        app.step_mask_feather(-100);
+                                        cx.notify();
+                                    }),
+                                    cx.listener(|app, _e, _w, cx| {
+                                        app.step_mask_feather(100);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .children(show_help.then(|| {
+                                    help_note("Extra Gaussian blur in output pixels to soften hard mask edges.")
+                                }))
+                        }))
                 })),
         );
 
-    // Collapsible Advanced section (crop)
+    // Visual Crop card
     content = content.child(
         div()
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .child(div().flex().flex_row().child(option_chip(
-                "toggle-advanced",
-                if app.advanced_open() {
-                    "Hide Advanced (crop)"
-                } else {
-                    "Advanced (crop)"
-                },
-                app.advanced_open(),
-                cx.listener(|app, _e, _w, cx| {
-                    app.toggle_advanced();
-                    cx.notify();
-                }),
-            )))
+            .p(px(12.0))
+            .rounded(Theme::RADIUS_MD)
+            .border(Theme::BORDER_WIDTH)
+            .border_color(Theme::BORDER_SUBTLE)
+            .bg(Theme::BG_CARD)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_between()
+                    .items_center()
+                    .child(card_title("Crop"))
+                    .child(option_chip(
+                        "toggle-advanced",
+                        if app.advanced_open() { "Hide" } else { "Show" },
+                        app.advanced_open(),
+                        cx.listener(|app, _e, _w, cx| {
+                            app.toggle_advanced();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .children(show_help.then(|| {
+                help_note("Cropping BEFORE upscaling dramatically saves RAM, runtime, and disk space (a 50% crop sends 4× fewer pixels into the AI model).")
+            }))
             .children(app.advanced_open().then(|| {
-                field_row(
-                    "Crop (x,y,w,h)",
-                    if form.crop_text.is_empty() {
-                        "Full frame".to_string()
-                    } else {
-                        form.crop_text.clone()
-                    },
-                    field_error_for(status, "crop"),
-                )
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(Theme::GAP_SM)
+                            .items_center()
+                            .child(option_chip(
+                                "crop-full",
+                                "Full",
+                                selected_preset == Some(CropPreset::Full),
+                                cx.listener(|app, _e, _w, cx| {
+                                    app.set_crop_preset(CropPreset::Full);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(option_chip(
+                                "crop-75",
+                                "Center 75%",
+                                selected_preset == Some(CropPreset::Center75),
+                                cx.listener(|app, _e, _w, cx| {
+                                    app.set_crop_preset(CropPreset::Center75);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(option_chip(
+                                "crop-50",
+                                "Center 50%",
+                                selected_preset == Some(CropPreset::Center50),
+                                cx.listener(|app, _e, _w, cx| {
+                                    app.set_crop_preset(CropPreset::Center50);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(option_chip(
+                                "crop-25",
+                                "Center 25%",
+                                selected_preset == Some(CropPreset::Center25),
+                                cx.listener(|app, _e, _w, cx| {
+                                    app.set_crop_preset(CropPreset::Center25);
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(field_row(
+                        "Dimensions",
+                        crop_summary,
+                        field_error_for(status, "crop"),
+                    ))
+                    .children(active_crop.filter(|_| dims.is_some()).map(|rect| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(stepper_row(
+                                "crop-x",
+                                "X offset (px)",
+                                rect.x.to_string(),
+                                None,
+                                cx.listener(move |app, _e, _w, cx| {
+                                    app.step_crop_x(-crop_step);
+                                    cx.notify();
+                                }),
+                                cx.listener(move |app, _e, _w, cx| {
+                                    app.step_crop_x(crop_step);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(stepper_row(
+                                "crop-y",
+                                "Y offset (px)",
+                                rect.y.to_string(),
+                                None,
+                                cx.listener(move |app, _e, _w, cx| {
+                                    app.step_crop_y(-crop_step);
+                                    cx.notify();
+                                }),
+                                cx.listener(move |app, _e, _w, cx| {
+                                    app.step_crop_y(crop_step);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(stepper_row(
+                                "crop-w",
+                                "Width (px)",
+                                rect.width.to_string(),
+                                None,
+                                cx.listener(move |app, _e, _w, cx| {
+                                    app.step_crop_width(-crop_step);
+                                    cx.notify();
+                                }),
+                                cx.listener(move |app, _e, _w, cx| {
+                                    app.step_crop_width(crop_step);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(stepper_row(
+                                "crop-h",
+                                "Height (px)",
+                                rect.height.to_string(),
+                                None,
+                                cx.listener(move |app, _e, _w, cx| {
+                                    app.step_crop_height(-crop_step);
+                                    cx.notify();
+                                }),
+                                cx.listener(move |app, _e, _w, cx| {
+                                    app.step_crop_height(crop_step);
+                                    cx.notify();
+                                }),
+                            ))
+                    }))
             })),
     );
 
@@ -644,34 +986,76 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .child(checkbox_row(
-                "chk-allow-generative",
-                "Rescue: allow generative upscaling that may invent feather detail",
-                form.allow_generative,
-                cx.listener(|app, _e, _w, cx| {
-                    app.toggle_allow_generative();
-                    cx.notify();
-                }),
-            ))
-            .child(checkbox_row(
-                "chk-allow-4x",
-                "4x: allow 4x output (requires a small crop)",
-                form.allow_4x,
-                cx.listener(|app, _e, _w, cx| {
-                    app.toggle_allow_4x();
-                    cx.notify();
-                }),
-            ))
-            .child(checkbox_row(
-                "chk-overwrite",
-                "Overwrite existing output file",
-                form.overwrite,
-                cx.listener(|app, _e, _w, cx| {
-                    app.toggle_overwrite();
-                    cx.notify();
-                }),
-            )),
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(checkbox_row(
+                        "chk-allow-generative",
+                        "Rescue: allow generative upscaling that may invent feather detail",
+                        form.allow_generative,
+                        cx.listener(|app, _e, _w, cx| {
+                            app.toggle_allow_generative();
+                            cx.notify();
+                        }),
+                    ))
+                    .children(show_help.then(|| {
+                        help_note("Required for Rescue (BSRGAN). Generative models can synthesize plausible feather texture not captured by the sensor.")
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(checkbox_row(
+                        "chk-allow-4x",
+                        "4x: allow 4x output (requires a small crop)",
+                        form.allow_4x,
+                        cx.listener(|app, _e, _w, cx| {
+                            app.toggle_allow_4x();
+                            cx.notify();
+                        }),
+                    ))
+                    .children(show_help.then(|| {
+                        help_note("Required for 4× models (16× total pixels). Crop tightly first to avoid excessive memory and disk usage.")
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(checkbox_row(
+                        "chk-overwrite",
+                        "Overwrite existing output file",
+                        form.overwrite,
+                        cx.listener(|app, _e, _w, cx| {
+                            app.toggle_overwrite();
+                            cx.notify();
+                        }),
+                    ))
+                    .children(show_help.then(|| {
+                        help_note("Allows replacing an existing file at the derived output path. Leave unchecked to protect previous exports.")
+                    })),
+            ),
     );
+
+    // Honest model luminance / darktable grading note
+    if show_help {
+        content = content.child(
+            div()
+                .p(px(10.0))
+                .rounded(Theme::RADIUS_SM)
+                .border(Theme::BORDER_WIDTH)
+                .border_color(Theme::BORDER_SUBTLE)
+                .bg(Theme::BG_SURFACE)
+                .child(help_note(
+                    "Note: measured RealPLKSR output has a slight luminance lift (~+1.7 R / +1.6 G out of 255). Exported sRGB TIFFs intentionally leave creative contrast and color grading to darktable.",
+                )),
+        );
+    }
 
     // Warnings / status banners
     if !warnings.is_empty() {
@@ -701,7 +1085,7 @@ pub fn render_finish_view(app: &BirdApp, cx: &Context<'_, BirdApp>) -> impl Into
                 can_run,
                 true,
                 cx.listener(|app, _e, _w, cx| {
-                    app.submit_finish();
+                    app.submit_finish_with_ctx(cx);
                     cx.notify();
                 }),
             ))

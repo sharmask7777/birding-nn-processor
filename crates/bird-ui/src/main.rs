@@ -11,6 +11,7 @@ mod form;
 mod inputs;
 #[allow(dead_code)]
 mod jobs;
+mod mask_gen;
 #[allow(dead_code)]
 mod preview;
 #[allow(dead_code)]

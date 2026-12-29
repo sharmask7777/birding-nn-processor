@@ -1,18 +1,25 @@
 //! Root application state and GPUI `Render` implementation.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use bird_core::{Mode, OutputFormat, TiffCompression, UpscaleModel, parse_centipx};
+use bird_core::{CropRect, Mode, OutputFormat, TiffCompression, UpscaleModel, parse_centipx};
+use bird_io::read_finish_dims;
 use bird_models::{ExecutionProvider, ModelState};
 use bird_workflow::{JobRequest, PrepareOverrides, PrepareRequest, install_models, models_status};
-use gpui::{Context, IntoElement, Render, Window};
+use gpui::{Context, IntoElement, Render, RenderImage, Window};
 
 use crate::form::FormStatus;
-use crate::form::finish_form::FinishForm;
+use crate::form::finish_form::{
+    CropPreset, FinishForm, MaskMode, apply_crop_preset, format_crop_rect, parse_crop_rect_opt,
+};
 use crate::form::prepare_form::PrepareForm;
-use crate::inputs::{pick_finish_files, pick_mask_file, pick_output_folder, pick_prepare_files};
+use crate::inputs::{
+    pick_finish_files, pick_mask_file, pick_output_folder, pick_prepare_files, pick_save_mask_path,
+};
 use crate::jobs::{JobEvent, JobService};
+use crate::mask_gen::{build_mask_preview_image, next_auto_mask_temp_path, write_auto_mask_png};
 use crate::preview::{
     DEFAULT_PREVIEW_CACHE_CAP, DEFAULT_PREVIEW_MAX_EDGE, PreviewCache, PreviewState,
     load_preview_state,
@@ -69,7 +76,11 @@ pub struct BirdApp {
     missing_models_count: usize,
     installing_models: bool,
     provenance_summary: Option<ProvenanceSummary>,
+    show_help: bool,
     advanced_open: bool,
+    finish_input_dims: Option<(u32, u32)>,
+    crop_preset: Option<CropPreset>,
+    auto_mask_preview: Option<Arc<RenderImage>>,
     submit_in_flight: bool,
     has_finish_result: bool,
     preview_cache: PreviewCache,
@@ -113,7 +124,11 @@ impl BirdApp {
             missing_models_count: 0,
             installing_models: false,
             provenance_summary: None,
-            advanced_open: false,
+            show_help: true,
+            advanced_open: true,
+            finish_input_dims: None,
+            crop_preset: Some(CropPreset::Full),
+            auto_mask_preview: None,
             submit_in_flight: false,
             has_finish_result: false,
             preview_cache: PreviewCache::new(DEFAULT_PREVIEW_CACHE_CAP),
@@ -275,15 +290,51 @@ impl BirdApp {
                     app.finish_form.output_dir = Some(parent.to_path_buf());
                 }
                 app.finish_form.inputs = files;
+                app.finish_form.crop_text.clear();
+                app.finish_input_dims = None;
+                app.crop_preset = Some(CropPreset::Full);
                 app.finish_form.mark_dirty();
+                app.rebuild_auto_mask_preview();
                 app.recompute_finish_status();
                 app.last_error = None;
                 if let Some(path) = first {
                     app.input_preview_path = Some(path.clone());
                     app.request_preview(&path, cx);
+                    Self::request_finish_input_dims(&path, cx);
                 }
                 cx.notify();
             }));
+        })
+        .detach();
+    }
+
+    /// Read the selected Finish input's header dimensions off the UI thread.
+    fn request_finish_input_dims(path: &Path, cx: &Context<'_, Self>) {
+        let (tx, rx) = async_channel::bounded(1);
+        let worker_path = path.to_path_buf();
+        drop(std::thread::spawn(move || {
+            let result = read_finish_dims(&worker_path).map(|d| (d.width(), d.height()));
+            drop(tx.send_blocking((worker_path, result)));
+        }));
+        cx.spawn(async move |this, cx| {
+            if let Ok((loaded_path, Ok(dims))) = rx.recv().await {
+                drop(this.update(cx, |app, cx| {
+                    if app.finish_form.inputs.first() != Some(&loaded_path) {
+                        return;
+                    }
+                    app.finish_input_dims = Some(dims);
+                    if let Some(preset) = app.crop_preset
+                        && preset != CropPreset::Full
+                    {
+                        app.finish_form.crop_text = apply_crop_preset(dims, preset)
+                            .map_or_else(String::new, format_crop_rect);
+                        app.finish_form.mark_dirty();
+                    }
+                    app.rebuild_auto_mask_preview();
+                    app.recompute_finish_status();
+                    cx.notify();
+                }));
+            }
         })
         .detach();
     }
@@ -312,8 +363,10 @@ impl BirdApp {
                 return;
             };
             drop(this.update(cx, |app, cx| {
+                app.finish_form.mask_mode = MaskMode::External;
                 app.finish_form.mask_path = Some(path);
                 app.finish_form.mark_dirty();
+                app.rebuild_auto_mask_preview();
                 app.recompute_finish_status();
                 cx.notify();
             }));
@@ -324,8 +377,12 @@ impl BirdApp {
     /// Clear Finish input selection and preview.
     pub fn clear_finish_inputs(&mut self) {
         self.finish_form.inputs.clear();
+        self.finish_form.crop_text.clear();
+        self.finish_input_dims = None;
+        self.crop_preset = Some(CropPreset::Full);
         self.input_preview_path = None;
         self.output_preview_path = None;
+        self.rebuild_auto_mask_preview();
         self.recompute_finish_status();
     }
 
@@ -333,6 +390,7 @@ impl BirdApp {
     pub fn clear_mask(&mut self) {
         self.finish_form.mask_path = None;
         self.finish_form.mark_dirty();
+        self.rebuild_auto_mask_preview();
         self.recompute_finish_status();
     }
 
@@ -411,12 +469,17 @@ impl BirdApp {
         .detach();
     }
 
-    /// Submit validated Finish job(s) to the attached [`JobService`].
-    pub fn submit_finish(&mut self) {
-        let Some(ref service) = self.job_service else {
+    /// Submit validated Finish job(s), generating auto-center mask PNGs off-thread
+    /// when [`MaskMode::AutoCenter`] is active.
+    pub fn submit_finish_with_ctx(&mut self, cx: &Context<'_, Self>) {
+        if self.finish_form.mask_mode != MaskMode::AutoCenter {
+            self.submit_finish();
+            return;
+        }
+        if self.job_service.is_none() {
             self.last_error = Some("Job service is not initialized.".to_string());
             return;
-        };
+        }
         let requests = match build_finish_requests(&self.finish_form) {
             Ok(reqs) => reqs,
             Err(errors) => {
@@ -425,6 +488,87 @@ impl BirdApp {
                     .map(|e| format!("{}: {}", e.field, e.message));
                 return;
             }
+        };
+        let radius_pct = self.finish_form.auto_mask_radius_pct;
+        let feather_pct = self.finish_form.auto_mask_feather_pct;
+        let cached = self
+            .finish_form
+            .inputs
+            .first()
+            .cloned()
+            .zip(self.finish_input_dims);
+        self.last_error = None;
+        self.last_notice = Some("Generating auto center mask...".to_string());
+        self.submit_in_flight = true;
+
+        let (tx, rx) = async_channel::bounded(1);
+        drop(std::thread::spawn(move || {
+            let result =
+                populate_auto_center_masks(requests, cached.as_ref(), radius_pct, feather_pct);
+            drop(tx.send_blocking(result));
+        }));
+        cx.spawn(async move |this, cx| {
+            if let Ok(result) = rx.recv().await {
+                drop(this.update(cx, |app, cx| {
+                    match result {
+                        Ok(reqs) => app.enqueue_finish_requests(reqs),
+                        Err(err) => {
+                            app.submit_in_flight = false;
+                            app.last_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }));
+            }
+        })
+        .detach();
+    }
+
+    /// Submit validated Finish job(s) to the attached [`JobService`].
+    pub fn submit_finish(&mut self) {
+        if self.job_service.is_none() {
+            self.last_error = Some("Job service is not initialized.".to_string());
+            return;
+        }
+        let requests = match build_finish_requests(&self.finish_form) {
+            Ok(reqs) => reqs,
+            Err(errors) => {
+                self.last_error = errors
+                    .first()
+                    .map(|e| format!("{}: {}", e.field, e.message));
+                return;
+            }
+        };
+        let requests = if self.finish_form.mask_mode == MaskMode::AutoCenter {
+            let cached = self
+                .finish_form
+                .inputs
+                .first()
+                .cloned()
+                .zip(self.finish_input_dims);
+            match populate_auto_center_masks(
+                requests,
+                cached.as_ref(),
+                self.finish_form.auto_mask_radius_pct,
+                self.finish_form.auto_mask_feather_pct,
+            ) {
+                Ok(reqs) => reqs,
+                Err(err) => {
+                    self.last_error = Some(err);
+                    return;
+                }
+            }
+        } else {
+            requests
+        };
+        self.enqueue_finish_requests(requests);
+    }
+
+    fn enqueue_finish_requests(&mut self, requests: Vec<JobRequest>) {
+        let Some(ref service) = self.job_service else {
+            self.submit_in_flight = false;
+            self.last_error = Some("Job service is not initialized.".to_string());
+            return;
         };
         self.last_error = None;
         self.last_notice = Some(format!("Queued {} Finish job(s).", requests.len()));
@@ -447,6 +591,52 @@ impl BirdApp {
             let id = service.submit(req);
             self.queue.enqueue(id, title, "Finish".to_string());
         }
+    }
+
+    /// Save the current auto-center mask to a user-chosen PNG file off the UI thread.
+    pub fn save_auto_mask_preview(cx: &Context<'_, Self>) {
+        cx.spawn(async move |this, cx| {
+            let Some(out_path) = pick_save_mask_path().await else {
+                return;
+            };
+            let snapshot = this.update(cx, |app, _cx| {
+                let dims = app.finish_input_dims.unwrap_or((1200, 800));
+                let crop = parse_crop_rect_opt(&app.finish_form.crop_text);
+                (
+                    dims,
+                    crop,
+                    app.finish_form.auto_mask_radius_pct,
+                    app.finish_form.auto_mask_feather_pct,
+                )
+            });
+            let Ok((dims, crop, radius_pct, feather_pct)) = snapshot else {
+                return;
+            };
+            let (tx, rx) = async_channel::bounded(1);
+            let worker_out = out_path.clone();
+            drop(std::thread::spawn(move || {
+                let result = write_auto_mask_png(&worker_out, dims, crop, radius_pct, feather_pct);
+                drop(tx.send_blocking(result));
+            }));
+            if let Ok(result) = rx.recv().await {
+                drop(this.update(cx, |app, cx| {
+                    match result {
+                        Ok(()) => {
+                            app.last_error = None;
+                            app.last_notice = Some(format!(
+                                "Saved mask preview to {}",
+                                out_path.file_name().unwrap_or_default().to_string_lossy()
+                            ));
+                        }
+                        Err(err) => {
+                            app.last_error = Some(err);
+                        }
+                    }
+                    cx.notify();
+                }));
+            }
+        })
+        .detach();
     }
 
     /// Submit validated Prepare job(s) to the attached [`JobService`].
@@ -705,6 +895,160 @@ impl BirdApp {
         &self.finish_status
     }
 
+    /// Whether educational guide notes are shown under options.
+    pub const fn show_help(&self) -> bool {
+        self.show_help
+    }
+
+    /// Toggle educational guide notes under options.
+    pub const fn toggle_help(&mut self) {
+        self.show_help = !self.show_help;
+    }
+
+    /// Cached dimensions `(width, height)` of the first selected Finish input.
+    pub const fn finish_input_dims(&self) -> Option<(u32, u32)> {
+        self.finish_input_dims
+    }
+
+    /// Currently highlighted crop preset, if any.
+    pub const fn crop_preset(&self) -> Option<CropPreset> {
+        self.crop_preset
+    }
+
+    /// Inline preview thumbnail for [`MaskMode::AutoCenter`], if active.
+    pub const fn auto_mask_preview(&self) -> Option<&Arc<RenderImage>> {
+        self.auto_mask_preview.as_ref()
+    }
+
+    /// Apply a visual crop preset (`Full`, `Center 75%`, `Center 50%`, `Center 25%`).
+    pub fn set_crop_preset(&mut self, preset: CropPreset) {
+        self.crop_preset = Some(preset);
+        if preset == CropPreset::Full {
+            self.finish_form.crop_text.clear();
+        } else if let Some(dims) = self.finish_input_dims {
+            self.finish_form.crop_text =
+                apply_crop_preset(dims, preset).map_or_else(String::new, format_crop_rect);
+        }
+        self.finish_form.mark_dirty();
+        self.rebuild_auto_mask_preview();
+        self.recompute_finish_status();
+    }
+
+    /// Step active crop `X` offset by `delta` pixels, clamped within input bounds.
+    pub fn step_crop_x(&mut self, delta: i32) {
+        self.update_crop_rect(|c, (w, _h)| {
+            let max_x = i64::from(w.saturating_sub(c.width));
+            let next_x = (i64::from(c.x) + i64::from(delta)).clamp(0, max_x);
+            CropRect {
+                x: u32::try_from(next_x).unwrap_or(0),
+                ..c
+            }
+        });
+    }
+
+    /// Step active crop `Y` offset by `delta` pixels, clamped within input bounds.
+    pub fn step_crop_y(&mut self, delta: i32) {
+        self.update_crop_rect(|c, (_w, h)| {
+            let max_y = i64::from(h.saturating_sub(c.height));
+            let next_y = (i64::from(c.y) + i64::from(delta)).clamp(0, max_y);
+            CropRect {
+                y: u32::try_from(next_y).unwrap_or(0),
+                ..c
+            }
+        });
+    }
+
+    /// Step active crop width by `delta` pixels, clamped within input bounds.
+    pub fn step_crop_width(&mut self, delta: i32) {
+        self.update_crop_rect(|c, (w, _h)| {
+            let max_w = i64::from(w.saturating_sub(c.x)).max(1);
+            let next_w = (i64::from(c.width) + i64::from(delta)).clamp(1, max_w);
+            CropRect {
+                width: u32::try_from(next_w).unwrap_or(1),
+                ..c
+            }
+        });
+    }
+
+    /// Step active crop height by `delta` pixels, clamped within input bounds.
+    pub fn step_crop_height(&mut self, delta: i32) {
+        self.update_crop_rect(|c, (_w, h)| {
+            let max_h = i64::from(h.saturating_sub(c.y)).max(1);
+            let next_h = (i64::from(c.height) + i64::from(delta)).clamp(1, max_h);
+            CropRect {
+                height: u32::try_from(next_h).unwrap_or(1),
+                ..c
+            }
+        });
+    }
+
+    fn update_crop_rect(&mut self, update: impl FnOnce(CropRect, (u32, u32)) -> CropRect) {
+        let Some(dims) = self.finish_input_dims else {
+            return;
+        };
+        if dims.0 == 0 || dims.1 == 0 {
+            return;
+        }
+        let current = parse_crop_rect_opt(&self.finish_form.crop_text).unwrap_or(CropRect {
+            x: 0,
+            y: 0,
+            width: dims.0,
+            height: dims.1,
+        });
+        let next = update(current, dims);
+        self.crop_preset = None;
+        self.finish_form.crop_text = format_crop_rect(next);
+        self.finish_form.mark_dirty();
+        self.rebuild_auto_mask_preview();
+        self.recompute_finish_status();
+    }
+
+    /// Switch the Finish subject mask mode.
+    pub fn set_mask_mode(&mut self, mode: MaskMode) {
+        self.finish_form.mask_mode = mode;
+        if mode == MaskMode::WholeImage {
+            self.finish_form.mask_path = None;
+        }
+        self.finish_form.mark_dirty();
+        self.rebuild_auto_mask_preview();
+        self.recompute_finish_status();
+    }
+
+    /// Step auto-center mask inner radius percentage (`5..=100`).
+    pub fn step_auto_mask_radius(&mut self, delta: i32) {
+        let cur = i32::try_from(self.finish_form.auto_mask_radius_pct).unwrap_or(50);
+        let next = (cur + delta).clamp(5, 100);
+        self.finish_form.auto_mask_radius_pct = u32::try_from(next).unwrap_or(50);
+        self.finish_form.mark_dirty();
+        self.rebuild_auto_mask_preview();
+        self.recompute_finish_status();
+    }
+
+    /// Step auto-center mask cosine feather percentage (`0..=100`).
+    pub fn step_auto_mask_feather(&mut self, delta: i32) {
+        let cur = i32::try_from(self.finish_form.auto_mask_feather_pct).unwrap_or(25);
+        let next = (cur + delta).clamp(0, 100);
+        self.finish_form.auto_mask_feather_pct = u32::try_from(next).unwrap_or(25);
+        self.finish_form.mark_dirty();
+        self.rebuild_auto_mask_preview();
+        self.recompute_finish_status();
+    }
+
+    fn rebuild_auto_mask_preview(&mut self) {
+        if self.finish_form.mask_mode != MaskMode::AutoCenter {
+            self.auto_mask_preview = None;
+            return;
+        }
+        let crop = parse_crop_rect_opt(&self.finish_form.crop_text);
+        self.auto_mask_preview = build_mask_preview_image(
+            self.finish_input_dims,
+            crop,
+            self.finish_form.auto_mask_radius_pct,
+            self.finish_form.auto_mask_feather_pct,
+        )
+        .map(Arc::new);
+    }
+
     /// Whether the collapsible Advanced (crop) section is expanded.
     pub const fn advanced_open(&self) -> bool {
         self.advanced_open
@@ -820,6 +1164,40 @@ impl BirdApp {
     }
 }
 
+fn populate_auto_center_masks(
+    mut requests: Vec<JobRequest>,
+    cached: Option<&(PathBuf, (u32, u32))>,
+    radius_pct: u32,
+    feather_pct: u32,
+) -> Result<Vec<JobRequest>, String> {
+    for req in &mut requests {
+        if let JobRequest::Finish(finish_req) = req {
+            let dims = match cached {
+                Some((path, dims)) if path == &finish_req.input => *dims,
+                _ => {
+                    let d = read_finish_dims(&finish_req.input).map_err(|e| {
+                        format!(
+                            "failed to read dimensions for auto center mask ({}): {e}",
+                            finish_req.input.display()
+                        )
+                    })?;
+                    (d.width(), d.height())
+                }
+            };
+            let temp_path = next_auto_mask_temp_path();
+            write_auto_mask_png(
+                &temp_path,
+                dims,
+                finish_req.overrides.crop,
+                radius_pct,
+                feather_pct,
+            )?;
+            finish_req.mask = Some(temp_path);
+        }
+    }
+    Ok(requests)
+}
+
 impl Render for BirdApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         render_shell(self, cx)
@@ -858,5 +1236,43 @@ mod tests {
         assert_eq!(app.finish_form().detail_radius_text, "0.20");
         app.step_detail_radius(500);
         assert_eq!(app.finish_form().detail_radius_text, "2.00");
+        app.step_auto_mask_radius(-200);
+        assert_eq!(app.finish_form().auto_mask_radius_pct, 5);
+        app.step_auto_mask_radius(200);
+        assert_eq!(app.finish_form().auto_mask_radius_pct, 100);
+        app.step_auto_mask_feather(-50);
+        assert_eq!(app.finish_form().auto_mask_feather_pct, 0);
+        app.step_auto_mask_feather(200);
+        assert_eq!(app.finish_form().auto_mask_feather_pct, 100);
+    }
+
+    #[test]
+    fn show_help_defaults_true_and_toggles() {
+        let mut app = BirdApp::new();
+        assert!(app.show_help());
+        app.toggle_help();
+        assert!(!app.show_help());
+        app.toggle_help();
+        assert!(app.show_help());
+    }
+
+    #[test]
+    fn crop_preset_and_steppers_clamp_to_input_dims() {
+        let mut app = BirdApp::new();
+        app.finish_input_dims = Some((1000, 800));
+        app.set_crop_preset(CropPreset::Center50);
+        assert_eq!(app.finish_form().crop_text, "250,200,500,400");
+
+        app.step_crop_x(1000);
+        assert_eq!(app.finish_form().crop_text, "500,200,500,400");
+        app.step_crop_width(1000);
+        assert_eq!(app.finish_form().crop_text, "500,200,500,400");
+        app.step_crop_y(-1000);
+        assert_eq!(app.finish_form().crop_text, "500,0,500,400");
+        app.step_crop_height(-1000);
+        assert_eq!(app.finish_form().crop_text, "500,0,500,1");
+
+        app.set_crop_preset(CropPreset::Full);
+        assert_eq!(app.finish_form().crop_text, "");
     }
 }
