@@ -2,6 +2,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 //! Pure, I/O-free core for Birdproc.
 
+pub mod bayer_index;
 pub mod blend;
 pub mod cancel;
 pub mod config;
@@ -12,6 +13,8 @@ pub mod image;
 #[cfg(kani)]
 mod kani_proofs;
 pub mod model;
+
+pub use bayer_index::{mirror_index, quad_nchw_index, quad_to_sensor_index};
 
 pub use blend::{axis_weights, checked_weight_sum, mask_alpha, tile_weight};
 pub use cancel::CancelToken;

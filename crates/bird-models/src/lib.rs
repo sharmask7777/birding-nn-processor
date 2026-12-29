@@ -4,11 +4,19 @@
 
 pub mod error;
 pub mod manifest;
+pub mod raw_contract;
+pub mod raw_session;
 pub mod session;
 pub mod store;
 
 pub use error::ModelError;
 pub use manifest::{CoreMlFormat, MODEL_REGISTRY, ModelDescriptor, model_spec};
+pub use raw_contract::{
+    BAYER_ORIENTATION, EDGE_PAD, INPUT_KIND, MATCH_GAIN_MIN_LUMINANCE, OUTPUT_SCALE,
+    RAW_INPUT_CHANNELS, RAW_OUTPUT_CHANNELS, RAW_QUAD_TILE, RAW_SENSOR_TILE, WB_NORM,
+    apply_match_gain,
+};
+pub use raw_session::{RawDenoiseSession, RawTileEngine, run_frame_with_engine};
 pub use session::{ExecutionProvider, ModelSession};
 pub use store::{
     ImportReport, ModelState, ModelStatus, ModelStore, VerifiedModel, VerifyScope, WorkflowScope,

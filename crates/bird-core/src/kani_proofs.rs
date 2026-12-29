@@ -158,3 +158,38 @@ fn mask_alpha_bounded() {
     let alpha = mask_alpha(mask, strength);
     assert!(alpha <= strength);
 }
+
+#[kani::proof]
+fn bayer_tile_indices_in_bounds() {
+    let qw: usize = kani::any();
+    let qh: usize = kani::any();
+    let tile_quads: usize = kani::any();
+    let ty: usize = kani::any();
+    let tx: usize = kani::any();
+    let plane: usize = kani::any();
+    let offset_x: usize = kani::any();
+    let offset_y: usize = kani::any();
+
+    kani::assume((1..=8).contains(&qw));
+    kani::assume((1..=8).contains(&qh));
+    kani::assume((1..=8).contains(&tile_quads));
+    kani::assume(tx < tile_quads);
+    kani::assume(ty < tile_quads);
+    kani::assume(plane < 4);
+    kani::assume(offset_x < qw);
+    kani::assume(offset_y < qh);
+
+    let qx = crate::mirror_index(offset_x + tx, qw);
+    let qy = crate::mirror_index(offset_y + ty, qh);
+    assert!(qx < qw);
+    assert!(qy < qh);
+
+    let sensor_w = 2 * qw;
+    let sensor_len = sensor_w * (2 * qh);
+    let s_idx = crate::quad_to_sensor_index(qx, qy, plane, sensor_w);
+    assert!(s_idx < sensor_len);
+
+    let nchw_len = 4 * tile_quads * tile_quads;
+    let t_idx = crate::quad_nchw_index(plane, ty, tx, tile_quads);
+    assert!(t_idx < nchw_len);
+}

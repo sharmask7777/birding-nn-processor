@@ -178,7 +178,7 @@ impl ModelSession {
     }
 }
 
-fn build_cpu_session(path: &Path) -> Result<Session, ModelError> {
+pub(crate) fn build_cpu_session(path: &Path) -> Result<Session, ModelError> {
     let env = ort::init()
         .with_name("birdproc")
         .build()
@@ -189,7 +189,7 @@ fn build_cpu_session(path: &Path) -> Result<Session, ModelError> {
         .map_err(|e| ModelError::Runtime(e.to_string()))
 }
 
-fn build_coreml_session(
+pub(crate) fn build_coreml_session(
     path: &Path,
     format: CoreMlFormat,
     cache_dir: &Path,

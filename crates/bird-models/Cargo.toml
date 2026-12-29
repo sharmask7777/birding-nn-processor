@@ -5,8 +5,12 @@ rust-version.workspace = true
 license.workspace = true
 version.workspace = true
 
+[features]
+raw-tests = []
+
 [dependencies]
 bird-core = { path = "../bird-core" }
+bird-raw = { path = "../bird-raw" }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = [
     "std",
     "ndarray",

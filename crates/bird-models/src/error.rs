@@ -40,6 +40,10 @@ pub enum ModelError {
     #[error("ONNX Runtime error: {0}")]
     Runtime(String),
 
+    /// Inference was cancelled by the caller before completion.
+    #[error("model inference cancelled")]
+    Cancelled,
+
     /// Underlying filesystem error.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
