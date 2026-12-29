@@ -1,0 +1,16 @@
+[package]
+name = "bird-dng"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+bird-core = { path = "../bird-core" }
+bird-raw = { path = "../bird-raw" }
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+
+[lints]
+workspace = true
